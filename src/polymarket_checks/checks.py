@@ -9,30 +9,30 @@ from typing import Any
 
 from ._resources import coerce_table_decimal, load_case_suite, parse_timestamp_ns, parse_utc_timestamp_s
 from ._types import CheckResult, SuiteReport
-from .book import OrderBookVerifier, check_book_scenario
+from .book import OrderBookVerifier, check_book_scenario, extract_event_clock_ns
 from .clocks import check_clock_causality
-from .fees import check_fee, lookup_fee_rule
+from .fees import check_fee, resolve_fee_parameters
 from .identity import check_keyset_query, resolve_outcome_asset
 from .inputs import iter_book_events_for_orders, load_rows_with_schema
 from .settlement import check_settlement, infer_grid_open_time_s
 
 
-def _parse_bool(val: Any) -> bool:
+_TRUE_TOKENS = frozenset({"1", "true", "yes", "maker"})
+_FALSE_TOKENS = frozenset({"0", "false", "no", "taker"})
+
+
+def _parse_bool_strict(val: Any, field_name: str = "flag") -> bool:
     if isinstance(val, bool):
         return val
+    if isinstance(val, int) and val in (0, 1):
+        return bool(val)
     if isinstance(val, str):
-        return val.strip().lower() in {"1", "true", "yes", "maker"}
-    return bool(val)
-
-
-def _event_ts_ns(event: Mapping[str, Any]) -> int | None:
-    if event.get("timestamp_ns") is not None:
-        return int(event["timestamp_ns"])
-    if event.get("recv_ts_ns") is not None:
-        return int(event["recv_ts_ns"])
-    if event.get("exchange_ts_ms") is not None:
-        return int(event["exchange_ts_ms"]) * 1_000_000
-    return None
+        norm = val.strip().lower()
+        if norm in _TRUE_TOKENS:
+            return True
+        if norm in _FALSE_TOKENS:
+            return False
+    raise ValueError(f"Invalid boolean for {field_name}: {val!r} (expected true/false/yes/no/1/0)")
 
 
 def _validate_row(row: dict[str, Any], row_id: str, seen_ids: set[str], *, allow_float: bool) -> list[CheckResult]:
@@ -129,6 +129,45 @@ def _validate_row(row: dict[str, Any], row_id: str, seen_ids: set[str], *, allow
                 CheckResult(status="FAIL", code="INVALID_TIMESTAMP", summary=f"[{row_id}] {exc}", details={"row_id": row_id})
             )
 
+    for bfield in ("is_maker", "uses_settlement_label", "is_post_resolution_snapshot"):
+        if bfield in row:
+            try:
+                row[bfield] = _parse_bool_strict(row[bfield], bfield)
+            except ValueError as exc:
+                errs.append(
+                    CheckResult(
+                        status="FAIL",
+                        code="INVALID_BOOLEAN_FLAG",
+                        summary=f"[{row_id}] {exc}",
+                        details={"row_id": row_id, "field": bfield, "value": str(row[bfield])},
+                    )
+                )
+
+    if "explicit_rate" in row:
+        try:
+            er = coerce_table_decimal(row["explicit_rate"], "explicit_rate", allow_float=allow_float)
+            if er < 0 or er >= 1:
+                raise ValueError(f"explicit_rate must lie in [0, 1) (got {er})")
+            row["explicit_rate"] = er
+        except ValueError as exc:
+            errs.append(
+                CheckResult(status="FAIL", code="INVALID_FEE_VALUE", summary=f"[{row_id}] {exc}", details={"row_id": row_id})
+            )
+
+    if "fee_exponent" in row:
+        try:
+            raw_exp = row["fee_exponent"]
+            if isinstance(raw_exp, bool) or isinstance(raw_exp, float):
+                raise ValueError(f"fee_exponent must be an integer >= 1 (got {raw_exp!r})")
+            exp_i = int(str(raw_exp).strip())
+            if exp_i < 1:
+                raise ValueError(f"fee_exponent must be >= 1 (got {exp_i})")
+            row["fee_exponent"] = exp_i
+        except ValueError as exc:
+            errs.append(
+                CheckResult(status="FAIL", code="INVALID_FEE_VALUE", summary=f"[{row_id}] {exc}", details={"row_id": row_id})
+            )
+
     return errs
 
 
@@ -190,17 +229,22 @@ def check_trades(
     cat_statuses: dict[str, list[str]] = {k: [] for k in ("fees", "identity", "clocks", "settlement", "l2_execution")}
 
     for _, row_id, r in valid_rows:
-        # 1. Fee verification (never silently guess asset="BTC" or period="5m")
-        if all(k in r for k in ("shares", "price", "claimed_fee", "trade_time")):
+        # 1. Fee verification (explicit per-market rate overrides static ledger; never guess BTC/5m)
+        if all(k in r for k in ("shares", "price", "claimed_fee")) and (
+            "trade_time" in r or "decision_ts_ns" in r or "explicit_rate" in r
+        ):
+            fee_time = r.get("trade_time", r.get("decision_ts_ns"))
             f_res = check_fee(
                 shares=r["shares"],
                 price=r["price"],
                 claimed_fee=r["claimed_fee"],
-                trade_time=r["trade_time"],
+                trade_time=fee_time,
                 category=str(r.get("category", "crypto_updown_short")),
                 asset=str(r["asset"]) if "asset" in r else None,
                 period=str(r["period"]) if "period" in r else None,
-                is_maker=_parse_bool(r.get("is_maker", False)),
+                is_maker=bool(r.get("is_maker", False)),
+                explicit_rate=r.get("explicit_rate"),
+                explicit_exponent=r.get("fee_exponent"),
                 raw_clob_base_fee=int(r["raw_clob_base_fee"]) if "raw_clob_base_fee" in r else None,
             )
             cov["fees"]["checked"] += 1
@@ -256,8 +300,8 @@ def check_trades(
                 bucket_width_ns=r.get("bucket_width_ns"),
                 close_ts_ms=r.get("close_ts_ms"),
                 resolved_ts_ms=r.get("resolved_ts_ms"),
-                uses_settlement_label=_parse_bool(r.get("uses_settlement_label", False)),
-                is_post_resolution_snapshot=_parse_bool(r.get("is_post_resolution_snapshot", False)),
+                uses_settlement_label=bool(r.get("uses_settlement_label", False)),
+                is_post_resolution_snapshot=bool(r.get("is_post_resolution_snapshot", False)),
                 requested_latency_ms=requested_latency_ms,
             )
             cov["clocks"]["checked"] += 1
@@ -313,7 +357,7 @@ def check_trades(
                 )
             )
 
-    # 5. Chronological L2 order-book depth & latency feasibility check
+    # 5. Chronological L2 order-book depth & latency feasibility check (zero static preload fallback)
     if requested_latency_ms is not None:
         if book_events is None:
             if valid_rows:
@@ -330,11 +374,22 @@ def check_trades(
                 )
                 cat_statuses["l2_execution"].append("UNKNOWN")
         else:
-            order_candidates = [
-                (idx, row_id, r)
-                for idx, row_id, r in valid_rows
-                if all(k in r for k in ("token_id", "side", "shares"))
-            ]
+            order_candidates: list[tuple[int, str, dict[str, Any]]] = []
+            for idx, row_id, r in valid_rows:
+                if all(k in r for k in ("token_id", "side", "shares")):
+                    order_candidates.append((idx, row_id, r))
+                else:
+                    cov["l2_execution"]["checked"] += 1
+                    cat_statuses["l2_execution"].append("UNKNOWN")
+                    results.append(
+                        CheckResult(
+                            status="UNKNOWN",
+                            code="MISSING_ORDER_FIELDS_FOR_L2",
+                            summary=f"[{row_id}] Order lacks token_id, side, or shares required for L2 replay.",
+                            details={"row_id": row_id},
+                        )
+                    )
+
             if order_candidates:
                 verifier = OrderBookVerifier()
                 ev_stream = iter_book_events_for_orders(
@@ -342,14 +397,41 @@ def check_trades(
                     [r for _, _, r in order_candidates],
                     max_latency_ms=requested_latency_ms,
                 )
-                raw_events = list(ev_stream)
-                has_ev_clocks = bool(raw_events) and all(_event_ts_ns(ev) is not None for ev in raw_events)
+                timed_events: list[tuple[int, int, dict[str, Any]]] = []
+                clock_errors: list[CheckResult] = []
+                missing_clock = False
+                for ei, ev in enumerate(ev_stream):
+                    ev_ns, clk_err = extract_event_clock_ns(ev)
+                    if clk_err is not None:
+                        clock_errors.append(clk_err)
+                        break
+                    if ev_ns is None:
+                        missing_clock = True
+                        continue
+                    timed_events.append((ev_ns, ei, ev))
 
-                if has_ev_clocks:
-                    timed_events = sorted(
-                        ((int(_event_ts_ns(ev) or 0), ei, ev) for ei, ev in enumerate(raw_events)),
-                        key=lambda x: (x[0], x[1]),
-                    )
+                if clock_errors:
+                    for err in clock_errors:
+                        results.append(err)
+                        cat_statuses["l2_execution"].append(err.status)
+                    cov["l2_execution"]["checked"] += len(order_candidates)
+                elif missing_clock:
+                    for _, row_id, _ in order_candidates:
+                        cov["l2_execution"]["checked"] += 1
+                        cat_statuses["l2_execution"].append("UNKNOWN")
+                        results.append(
+                            CheckResult(
+                                status="UNKNOWN",
+                                code="MISSING_BOOK_EVENT_CLOCK",
+                                summary=(
+                                    f"[{row_id}] Book event stream contains row(s) missing recv_ts_ns/timestamp_ns; "
+                                    "refusing static preload to prevent future-quote leakage."
+                                ),
+                                details={"row_id": row_id},
+                            )
+                        )
+                else:
+                    timed_events.sort(key=lambda x: (x[0], x[1]))
                     timed_orders: list[tuple[int, int, str, dict[str, Any]]] = []
                     for idx, row_id, r in order_candidates:
                         if "decision_ts_ns" in r:
@@ -397,16 +479,6 @@ def check_trades(
                         verified_trading_checks += _audit_single_l2_order(
                             verifier, row_id, r, default_order_type, requested_latency_ms, cov, cat_statuses, results
                         )
-                else:
-                    # Untimed static event fixtures (legacy unit scenario support).
-                    for ev in raw_events:
-                        err = verifier.apply_event(ev)
-                        if err is not None:
-                            results.append(err)
-                    for _, row_id, r in order_candidates:
-                        verified_trading_checks += _audit_single_l2_order(
-                            verifier, row_id, r, default_order_type, requested_latency_ms, cov, cat_statuses, results
-                        )
 
     for cat, sts in cat_statuses.items():
         if not sts:
@@ -419,6 +491,8 @@ def check_trades(
             cov[cat]["status"] = "WARN"
         else:
             cov[cat]["status"] = "PASS"
+        if 0 < cov[cat]["checked"] < total_rows:
+            cov[cat]["partial"] = True
 
     if not results:
         results.append(
@@ -454,33 +528,32 @@ def _audit_single_l2_order(
     cat_statuses: dict[str, list[str]],
     results: list[CheckResult],
 ) -> int:
-    is_maker = _parse_bool(r.get("is_maker", False))
-    fee_rate = Decimal("0.05")
-    fee_exp = 1
-    if not is_maker and "trade_time" in r:
-        rule = lookup_fee_rule(
-            r["trade_time"],
-            str(r.get("category", "crypto_updown_short")),
-            asset=str(r["asset"]) if "asset" in r else None,
-            period=str(r["period"]) if "period" in r else None,
-        )
-        if rule is None:
-            cov["l2_execution"]["checked"] += 1
-            cat_statuses["l2_execution"].append("UNKNOWN")
-            results.append(
-                CheckResult(
-                    status="UNKNOWN",
-                    code="UNMODELED_FEE_ERA",
-                    summary=f"[{row_id}] Cannot price L2 execution fee: no fee rule covers this trade timestamp/asset.",
-                    details={"row_id": row_id},
-                )
+    is_maker = bool(r.get("is_maker", False))
+    fee_err, fee_rate, fee_exp, fee_formula, _ = resolve_fee_parameters(
+        trade_time=r.get("trade_time", r.get("decision_ts_ns")),
+        category=str(r.get("category", "crypto_updown_short")),
+        asset=str(r["asset"]) if "asset" in r else None,
+        period=str(r["period"]) if "period" in r else None,
+        is_maker=is_maker,
+        explicit_rate=r.get("explicit_rate"),
+        explicit_exponent=r.get("fee_exponent"),
+    )
+    if fee_err is not None:
+        cov["l2_execution"]["checked"] += 1
+        cat_statuses["l2_execution"].append(fee_err.status)
+        results.append(
+            CheckResult(
+                status=fee_err.status,
+                code=fee_err.code,
+                summary=f"[{row_id}] Cannot price L2 execution fee: {fee_err.summary}",
+                details={"row_id": row_id, **fee_err.details},
             )
-            return 0
-        fee_rate = Decimal(rule["rate"])
-        fee_exp = int(rule.get("exponent", 1))
+        )
+        return 0
 
     b_res, fill = verifier.execute_order(
         order_id=row_id,
+        market_id=str(r["market_id"]) if "market_id" in r else None,
         token_id=str(r["token_id"]),
         side=str(r["side"]),
         shares=r["shares"],
@@ -488,6 +561,7 @@ def _audit_single_l2_order(
         order_type=default_order_type,
         fee_rate=fee_rate,
         fee_exponent=fee_exp,
+        fee_formula=fee_formula,
         is_maker=is_maker,
     )
     cov["l2_execution"]["checked"] += 1
@@ -531,9 +605,25 @@ def _audit_single_l2_order(
     return 1
 
 
+def _validate_expected(exp: Mapping[str, Any], allowed_keys: frozenset[str], actual: CheckResult) -> bool:
+    if not set(exp.keys()).issubset(allowed_keys):
+        return False
+    if "status" not in exp or actual.status != exp["status"]:
+        return False
+    if "code" in exp and (exp["code"] is None or actual.code != exp["code"]):
+        return False
+    return True
+
+
 def run_builtin_cases() -> SuiteReport:
-    """Execute all bundled cross-language JSON test vectors, asserting every expected field."""
+    """Execute all bundled cross-language JSON test vectors, rejecting unknown or null expectations."""
     outcomes: list[CheckResult] = []
+    fee_keys = frozenset({"status", "code", "expected_rate", "expected_fee"})
+    id_keys = frozenset({"status", "code", "resolved_asset_id"})
+    settle_keys = frozenset({"status", "code", "expected_formula", "expected_window_seconds", "expected_winner"})
+    clk_keys = frozenset({"status", "code"})
+    book_keys = frozenset({"status", "code", "fills"})
+    fill_keys = frozenset({"order_id", "filled_shares", "unfilled_shares", "vwap", "fee_usdc", "status"})
 
     for c in load_case_suite("fees")["cases"]:
         inp, exp = c["input"], c["expected"]
@@ -549,10 +639,9 @@ def run_builtin_cases() -> SuiteReport:
             raw_clob_base_fee=inp.get("raw_clob_base_fee"),
         )
         ok = (
-            actual.status == exp["status"]
+            _validate_expected(exp, fee_keys, actual)
             and ("expected_rate" not in exp or actual.details.get("expected_rate") == exp["expected_rate"])
             and ("expected_fee" not in exp or actual.details.get("expected_fee") == exp["expected_fee"])
-            and (exp.get("code") is None or actual.code == exp["code"])
         )
         outcomes.append(
             CheckResult(
@@ -576,10 +665,8 @@ def run_builtin_cases() -> SuiteReport:
                 target_outcome=inp["target_outcome"],
                 claimed_asset_id=inp.get("claimed_asset_id"),
             )
-        ok = (
-            actual.status == exp["status"]
-            and ("resolved_asset_id" not in exp or actual.details.get("resolved_asset_id") == exp["resolved_asset_id"])
-            and (exp.get("code") is None or actual.code == exp["code"])
+        ok = _validate_expected(exp, id_keys, actual) and (
+            "resolved_asset_id" not in exp or actual.details.get("resolved_asset_id") == exp["resolved_asset_id"]
         )
         outcomes.append(
             CheckResult(
@@ -604,14 +691,13 @@ def run_builtin_cases() -> SuiteReport:
             claimed_winner=inp.get("claimed_winner"),
         )
         ok = (
-            actual.status == exp["status"]
+            _validate_expected(exp, settle_keys, actual)
             and ("expected_formula" not in exp or actual.details.get("expected_formula") == exp["expected_formula"])
             and (
                 "expected_window_seconds" not in exp
                 or actual.details.get("expected_window_seconds") == exp["expected_window_seconds"]
             )
             and ("expected_winner" not in exp or actual.details.get("expected_winner") == exp["expected_winner"])
-            and (exp.get("code") is None or actual.code == exp["code"])
         )
         outcomes.append(
             CheckResult(
@@ -638,7 +724,7 @@ def run_builtin_cases() -> SuiteReport:
             is_post_resolution_snapshot=bool(inp.get("is_post_resolution_snapshot", False)),
             requested_latency_ms=inp.get("requested_latency_ms"),
         )
-        ok = actual.status == exp["status"] and (exp.get("code") is None or actual.code == exp["code"])
+        ok = _validate_expected(exp, clk_keys, actual)
         outcomes.append(
             CheckResult(
                 status="PASS" if ok else "FAIL",
@@ -656,18 +742,19 @@ def run_builtin_cases() -> SuiteReport:
             tick_size=inp["tick_size"],
             fee_rate=inp["fee_rate"],
         )
-        ok = actual.status == exp["status"] and (exp.get("code") is None or actual.code == exp["code"])
+        ok = _validate_expected(exp, book_keys, actual)
         if ok and "fills" in exp:
             got_fills = [f.to_dict() for f in fills]
             if len(got_fills) != len(exp["fills"]):
                 ok = False
             else:
                 for g, e in zip(got_fills, exp["fills"], strict=True):
-                    for key in ("order_id", "filled_shares", "unfilled_shares", "vwap", "fee_usdc"):
+                    if not set(e.keys()).issubset(fill_keys):
+                        ok = False
+                        break
+                    for key in fill_keys:
                         if key in e and g[key] != e[key]:
                             ok = False
-                    if "status" in e and g["status"] != e["status"]:
-                        ok = False
         outcomes.append(
             CheckResult(
                 status="PASS" if ok else "FAIL",

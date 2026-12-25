@@ -39,6 +39,8 @@ DEFAULT_ALIASES: dict[str, tuple[str, ...]] = {
     "shares": ("shares", "size", "quantity_shares"),
     "price": ("price", "fill_price", "claimed_fill_price"),
     "claimed_fee": ("claimed_fee", "claimed_fee_usdc", "fee", "fee_usdc", "taker_fee_usdc"),
+    "explicit_rate": ("explicit_rate", "fee_schedule_rate"),
+    "fee_exponent": ("fee_exponent",),
     "raw_clob_base_fee": ("raw_clob_base_fee", "raw_base_fee"),
     "is_maker": ("is_maker",),
     "version": ("version", "protocol_version"),
@@ -250,13 +252,14 @@ def iter_book_events_for_orders(
     orders: list[Mapping[str, Any]],
     *,
     max_latency_ms: int = 205,
-    warmup_ms: int = 180_000,
+    warmup_ms: int | None = None,
     batch_size: int = 20_000,
 ) -> Iterator[dict[str, Any]]:
     """Stream normalized L2 book events from JSON/JSONL or canonical Parquet (`book_deltas`).
 
-    For `.parquet` files or directories, pushes `token_id` and UTC window filters down into
-    DuckDB so multi-gigabyte partitions never load fully into Python memory.
+    For `.parquet` files or directories, pushes `token_id` and upper-bound arrival window filters
+    down into DuckDB while preserving deterministic `(recv_ts_ns, filename, file_row_number)` order.
+    Opening anchors and `TICK_CHANGE` events before `warmup_ms` are kept by default (`warmup_ms=None`).
     """
     if not isinstance(book_source, (str, Path)):
         for ev in book_source:
@@ -309,30 +312,36 @@ def iter_book_events_for_orders(
         where_clauses = [f"token_id IN ({', '.join('?' for _ in token_ids)})"]
         params: list[Any] = [target_glob, *token_ids]
 
-        if order_ts_ns:
-            min_ns = min(order_ts_ns) - warmup_ms * 1_000_000
-            max_ns = max(order_ts_ns) + max(0, max_latency_ms) * 1_000_000
-            where_clauses.append("recv_ts_ns >= ?")
-            params.append(min_ns)
-            where_clauses.append("recv_ts_ns <= ?")
-            params.append(max_ns)
-
         con = duckdb.connect()
         try:
             # Inspect schema first so both canonical Parquet v2.0 and trimmed files work cleanly.
             schema_rows = con.execute("DESCRIBE SELECT * FROM read_parquet(?, union_by_name=true)", [target_glob]).fetchall()
             avail_cols = {str(r[0]) for r in schema_rows}
+            if order_ts_ns and "recv_ts_ns" in avail_cols:
+                if warmup_ms is not None and warmup_ms >= 0:
+                    min_ns = min(order_ts_ns) - warmup_ms * 1_000_000
+                    where_clauses.append("recv_ts_ns >= ?")
+                    params.append(min_ns)
+                max_ns = max(order_ts_ns) + max(0, max_latency_ms) * 1_000_000
+                where_clauses.append("recv_ts_ns <= ?")
+                params.append(max_ns)
+
             want = [
-                "token_id", "event_type", "exchange_ts_ms", "recv_ts_ns", "epoch", "seq",
+                "market_id", "token_id", "event_type", "exchange_ts_ms", "recv_ts_ns", "epoch", "seq",
                 "side", "price", "prev_size", "new_size", "tick_size", "gap_reset",
                 "is_checkpoint", "bid_prices", "bid_sizes", "ask_prices", "ask_sizes",
             ]
             select_cols = [c for c in want if c in avail_cols]
             if "token_id" not in select_cols or "event_type" not in select_cols:
                 raise ValueError("Parquet book source must contain at least 'token_id' and 'event_type' columns.")
-            order_by = "recv_ts_ns" if "recv_ts_ns" in avail_cols else "exchange_ts_ms"
+            order_by = (
+                "recv_ts_ns ASC, filename ASC, file_row_number ASC"
+                if "recv_ts_ns" in avail_cols
+                else "exchange_ts_ms ASC, filename ASC, file_row_number ASC"
+            )
             sql = (
-                f"SELECT {', '.join(select_cols)} FROM read_parquet(?, union_by_name=true) "
+                f"SELECT {', '.join(select_cols)} "
+                f"FROM read_parquet(?, union_by_name=true, filename=true, file_row_number=true) "
                 f"WHERE {' AND '.join(where_clauses)} ORDER BY {order_by}"
             )
             cur = con.execute(sql, params)
@@ -346,6 +355,8 @@ def iter_book_events_for_orders(
                         "token_id": str(raw["token_id"]),
                         "type": str(raw["event_type"]),
                     }
+                    if "market_id" in raw and raw["market_id"] is not None:
+                        ev["market_id"] = str(raw["market_id"])
                     if "recv_ts_ns" in raw and raw["recv_ts_ns"] is not None:
                         ev["recv_ts_ns"] = int(raw["recv_ts_ns"])
                     if "exchange_ts_ms" in raw and raw["exchange_ts_ms"] is not None:

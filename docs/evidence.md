@@ -12,12 +12,12 @@ Two independent public UTC windows were verified without modifying labels:
 | Starter 1-day (`2026-12-18 UTC`) | 287 / 288 | 23 | 8.01% | 20 / 63 (31.75%) |
 
 - Across all 863 aligned closes in the 3-day Hugging Face dataset (`millibook/polymarket-btc-5m-l2-3d`), native `twap_60s >= price_to_beat` matched official `settlement_outcome` in 863 / 863 rounds.
-- The `<= 5 bps` bucket is grouped post-hoc by final distance from `price_to_beat`; it does not imply an ex-ante `T-15s` tradable probability. On Dec 18 at `T-15s`, market mid-price direction already matched final outcome in 99.30% of rounds (vs 98.95% for the 44–45s truncated TWAP estimate).
+- The `<= 5 bps` bucket is grouped post-hoc by final distance from `price_to_beat`; it does not imply an ex-ante `T-15s` tradable probability. On Dec 18 at `T-15s`, the prior completed 1s bucket (`ts_s - 1`) mid-price direction already matched final outcome in 99.30% of rounds (vs 98.95% for the 44–45s truncated TWAP estimate); that check uses the 1s exchange timestamp bucket and is not a physical `recv_ts_ns` proof.
 
 ## 2. The +998ms 1-Second Snapshot Bucket Clock Trap
 
 - Checked on both the Dec 18 Starter sample (172,800 rows) and the 3-day HF benchmark (518,400 rows): `recv_ts_ns == ts_s * 1_000_000_000` labels the `[ts_s, ts_s + 1s)` bucket start while storing end-of-second state (`exchange_ts_ms` median offset **+998ms** on every day).
-- Cross-matching 1,800 Dec 18 1-second snapshots across three markets against raw millisecond `book_deltas` showed median physical delta receipt at **+1,001.96ms** past `ts_s`:
+- Cross-matching 1,800 Dec 18 1-second snapshots across three markets against raw millisecond `book_deltas` (picking the earliest matching physical delta when multiple candidates share `(token_id, exchange_ts_ms, best_bid, best_ask)`, which occurred in 560 of 1,800 groups) showed median physical delta receipt at **+1,001.96ms** past `ts_s`:
   - 1,256 / 1,800 matched events had **not** arrived yet at `ts_s + 1.000s`.
   - 320 / 1,800 had still not arrived at `ts_s + 1.004s`.
 - Practical rule: `(ts_s + 1) * 1e9` is only a **lower bound** on bar completion. Live visibility also requires wire and aggregation transit lag, so sub-second execution cannot be verified from 1-second snapshots.

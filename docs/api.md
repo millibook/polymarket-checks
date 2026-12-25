@@ -23,14 +23,16 @@ print(report.counts, report.has_failures, report.verified_trading_checks)
 | Function | Purpose | Key Parameters | Return Type |
 |---|---|---|---|
 | `check_trades(source, ...)` | Batch audit with input sanity, fees, identity, clocks, settlement, and chronological L2 replay | `source` (path, `'-'`, iterable, Pandas/Polars/PyArrow/DuckDB), `column_map`, `book_events`, `requested_latency_ms`, `default_order_type`, `allow_float` | `SuiteReport` |
-| `check_fee(...)` | Historical taker/maker fee check against `rules/polymarket.toml` | `shares`, `price`, `claimed_fee`, `trade_time`, `category`, `asset`, `period`, `is_maker`, `explicit_rate`, `raw_clob_base_fee`, `tolerance` | `CheckResult` |
+| `check_fee(...)` | Historical taker/maker fee check (per-market `explicit_rate` overrides `rules/polymarket.toml`) | `shares`, `price`, `claimed_fee`, `trade_time`, `category`, `asset`, `period`, `is_maker`, `explicit_rate`, `explicit_exponent`, `raw_clob_base_fee`, `tolerance` | `CheckResult` |
+| `resolve_fee_parameters(...)` | Shared fee parameter resolver used by both `check_fee` and L2 replay (no `0.05` fallback) | `trade_time`, `category`, `asset`, `period`, `is_maker`, `explicit_rate`, `explicit_exponent` | `tuple[CheckResult \| None, Decimal, int, str, str]` |
 | `calc_taker_fee(shares, price, rate, ...)` | Exact ledger-quantized taker fee (`ROUND_HALF_UP`, 5 decimals) | Strict `str`, `int`, or `Decimal` (rejects binary `float`) | `Decimal` |
 | `lookup_fee_rule(trade_time, category, ...)` | Lookup unique active fee rule; raises on overlapping rules | `trade_time`, `category`, `asset`, `period` | `dict \| None` |
 | `resolve_outcome_asset(...)` | Protocol V1 (`clobTokenIds`) vs V2 (`positionIds`) label-to-asset alignment | `version`, `outcomes`, `clob_token_ids`, `position_ids`, `target_outcome`, `claimed_asset_id` | `CheckResult` |
 | `check_keyset_query(endpoint, query_params, ...)` | Audit Gamma `/markets/keyset` params for `offset`, `limit > 100`, or implicit V1 default | `endpoint`, `query_params`, `as_of` | `CheckResult` |
 | `check_settlement(...)` | Check Spot / 30s TWAP / 60s TWAP regime and outcome flips | `open_time`, `domain`, `period`, `price_to_beat`, `close_spot`, `official_settlement_price`, `claimed_formula`, `claimed_window_seconds`, `claimed_winner` | `CheckResult` |
 | `check_clock_causality(...)` | Six-clock point-in-time causality check (nanosecond integer or string inputs) | `decision_ts_ns`, `clock_source`, `exchange_ts_ms`, `recv_ts_ns`, `available_ts_ns`, `bucket_start_ns`, `bucket_width_ns`, `close_ts_ms`, `resolved_ts_ms` | `CheckResult` |
-| `check_book_scenario(...)` | Chronological multi-event L2 replay when orders carry `timestamp_ns` | `events`, `orders`, `tick_size`, `fee_rate` | `tuple[CheckResult, list[SimulatedFill]]` |
+| `check_book_scenario(...)` | Chronological multi-event L2 replay when any order or event carries `timestamp_ns`/`recv_ts_ns`/`decision_ts_ns` (never degrades mixed streams to static preload) | `events`, `orders`, `tick_size`, `fee_rate` | `tuple[CheckResult, list[SimulatedFill]]` |
+| `extract_event_clock_ns(event)` | Validate and extract physical receipt clock (`ns`), rejecting conflicting `timestamp_ns`/`recv_ts_ns` or bucket labels | `event` | `tuple[int \| None, CheckResult \| None]` |
 | `run_builtin_cases()` | Execute all 50 bundled cross-language JSON test vectors | none | `SuiteReport` |
 | `parse_timestamp_ns(value, field_name)` | Parse ISO-8601 or epoch `s`/`ms`/`us`/`ns` into `(utc_ns, resolution)` | `value`, `field_name` | `tuple[int, str]` |
 | `coerce_table_decimal(value, field_name, ...)` | Convert tabular values into finite `Decimal` | `value`, `field_name`, `allow_float` | `Decimal` |

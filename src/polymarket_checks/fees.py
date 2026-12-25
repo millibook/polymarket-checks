@@ -120,21 +120,100 @@ def lookup_fee_rule(
     return matches[0] if matches else None
 
 
-def check_fee(
+def resolve_fee_parameters(
     *,
-    shares: str | int | Decimal,
-    price: str | int | Decimal,
-    claimed_fee: str | int | Decimal,
-    trade_time: str | int,
+    trade_time: str | int | float | None,
     category: str = "crypto_updown_short",
     asset: str | None = None,
     period: str | None = None,
     is_maker: bool = False,
     explicit_rate: str | int | Decimal | None = None,
+    explicit_exponent: int | None = None,
+    ledger: dict[str, Any] | None = None,
+) -> tuple[CheckResult | None, Decimal, int, str, str]:
+    """Single source of truth for fee parameters across `check_fee` and L2 execution.
+
+    Priority: explicit per-market `explicit_rate` > Maker zero fee > versioned TOML ledger.
+    Never falls back to a hard-coded default rate when timestamp, rule, or formula is absent.
+    """
+    if is_maker:
+        return None, ZERO_FEE, 1, "shares_p_one_minus_p", "maker_zero"
+
+    if explicit_rate is not None:
+        exp_rate = parse_decimal(explicit_rate, "explicit_rate")
+        if exp_rate < 0 or exp_rate >= 1:
+            raise ValueError(f"explicit_rate must lie in [0, 1) (got {exp_rate})")
+        exponent = int(explicit_exponent) if explicit_exponent is not None else 1
+        if exponent < 1:
+            raise ValueError(f"explicit_exponent must be >= 1 (got {exponent})")
+        return None, exp_rate, exponent, "shares_p_one_minus_p", "explicit_rate"
+
+    if trade_time is None:
+        return (
+            CheckResult(
+                status="UNKNOWN",
+                code="MISSING_FEE_TIMESTAMP",
+                summary="Cannot resolve historical fee rule without trade_time, decision_ts_ns, or explicit_rate.",
+                details={"expected_rate": None, "expected_fee": None},
+            ),
+            ZERO_FEE,
+            1,
+            "shares_p_one_minus_p",
+            "missing",
+        )
+
+    rule = lookup_fee_rule(trade_time, category, asset=asset, period=period, ledger=ledger)
+    if rule is None:
+        return (
+            CheckResult(
+                status="UNKNOWN",
+                code="UNMODELED_FEE_ERA",
+                summary=f"No verified historical fee rule covers ({category}, {asset}, {period}) at {trade_time}.",
+                details={"expected_rate": None, "expected_fee": None},
+            ),
+            ZERO_FEE,
+            1,
+            "shares_p_one_minus_p",
+            "unmodeled",
+        )
+
+    exp_rate = Decimal(rule["rate"])
+    exponent = int(rule.get("exponent", 1))
+    formula = str(rule.get("formula", "shares_p_one_minus_p"))
+    rule_id = str(rule["id"])
+    if _eval_formula(formula, Decimal(1), Decimal("0.5"), exp_rate, exponent) is None:
+        return (
+            CheckResult(
+                status="UNKNOWN",
+                code="UNSUPPORTED_FEE_FORMULA",
+                summary=f"Rule {rule_id} references unsupported fee formula {formula!r}.",
+                details={"rule_id": rule_id, "expected_rate": f"{exp_rate:.2f}", "expected_fee": None},
+            ),
+            exp_rate,
+            exponent,
+            formula,
+            rule_id,
+        )
+
+    return None, exp_rate, exponent, formula, rule_id
+
+
+def check_fee(
+    *,
+    shares: str | int | Decimal,
+    price: str | int | Decimal,
+    claimed_fee: str | int | Decimal,
+    trade_time: str | int | None,
+    category: str = "crypto_updown_short",
+    asset: str | None = None,
+    period: str | None = None,
+    is_maker: bool = False,
+    explicit_rate: str | int | Decimal | None = None,
+    explicit_exponent: int | None = None,
     raw_clob_base_fee: int | None = None,
     tolerance: Decimal = Decimal("0.00000"),
 ) -> CheckResult:
-    """Verify a backtest's claimed fee against the historically active Polymarket fee rule."""
+    """Verify a backtest's claimed fee against explicit metadata or the versioned fee ledger."""
     ledger = load_polymarket_ledger()
     quant, rounding = _precision_cfg(ledger)
     claimed = parse_decimal(claimed_fee, "claimed_fee").quantize(quant, rounding=rounding)
@@ -144,18 +223,23 @@ def check_fee(
 
     if raw_clob_base_fee == 1000:
         # CLOB /fee-rate returns 1000 on fee-enabled markets purely as a legacy boolean flag.
-        rule = lookup_fee_rule(trade_time, category, asset=asset, period=period, ledger=ledger)
-        if rule is not None:
-            exp_rate = Decimal(rule["rate"])
-            formula = str(rule.get("formula", "shares_p_one_minus_p"))
-            exponent = int(rule.get("exponent", 1))
-            if _eval_formula(formula, Decimal(1), Decimal("0.5"), exp_rate, exponent) is not None:
-                exp_fee = calc_taker_fee(shares, price, exp_rate, exponent=exponent, is_maker=is_maker, formula=formula)
-                exp_rate_s: str | None = f"{exp_rate:.2f}"
-                exp_fee_s: str | None = f"{exp_fee:.5f}"
-            else:
-                exp_rate_s = f"{exp_rate:.2f}"
-                exp_fee_s = None
+        err, exp_rate, exponent, formula, _ = resolve_fee_parameters(
+            trade_time=trade_time,
+            category=category,
+            asset=asset,
+            period=period,
+            is_maker=is_maker,
+            explicit_rate=explicit_rate,
+            explicit_exponent=explicit_exponent,
+            ledger=ledger,
+        )
+        if err is None:
+            exp_fee = calc_taker_fee(shares, price, exp_rate, exponent=exponent, is_maker=is_maker, formula=formula)
+            exp_rate_s: str | None = f"{exp_rate:.2f}"
+            exp_fee_s: str | None = f"{exp_fee:.5f}"
+        elif err.code == "UNSUPPORTED_FEE_FORMULA":
+            exp_rate_s = f"{exp_rate:.2f}"
+            exp_fee_s = None
         else:
             exp_rate_s = None
             exp_fee_s = None
@@ -190,31 +274,22 @@ def check_fee(
             details={"expected_rate": "0.00", "expected_fee": zero_s, "claimed_fee": zero_s},
         )
 
-    exponent = 1
-    formula = "shares_p_one_minus_p"
-    rule_id = "explicit_rate"
-    if explicit_rate is not None:
-        exp_rate = parse_decimal(explicit_rate, "explicit_rate")
-    else:
-        rule = lookup_fee_rule(trade_time, category, asset=asset, period=period, ledger=ledger)
-        if rule is None:
-            return CheckResult(
-                status="UNKNOWN",
-                code="UNMODELED_FEE_ERA",
-                summary=f"No verified historical fee rule covers ({category}, {asset}, {period}) at {trade_time}.",
-                details={"expected_rate": None, "expected_fee": None, "claimed_fee": f"{claimed:.5f}"},
-            )
-        exp_rate = Decimal(rule["rate"])
-        exponent = int(rule.get("exponent", 1))
-        formula = str(rule.get("formula", "shares_p_one_minus_p"))
-        rule_id = str(rule["id"])
-
-    if _eval_formula(formula, Decimal(1), Decimal("0.5"), exp_rate, exponent) is None:
+    err, exp_rate, exponent, formula, rule_id = resolve_fee_parameters(
+        trade_time=trade_time,
+        category=category,
+        asset=asset,
+        period=period,
+        is_maker=False,
+        explicit_rate=explicit_rate,
+        explicit_exponent=explicit_exponent,
+        ledger=ledger,
+    )
+    if err is not None:
         return CheckResult(
-            status="UNKNOWN",
-            code="UNSUPPORTED_FEE_FORMULA",
-            summary=f"Rule {rule_id} references unsupported fee formula {formula!r}.",
-            details={"rule_id": rule_id, "expected_rate": f"{exp_rate:.2f}", "expected_fee": None, "claimed_fee": f"{claimed:.5f}"},
+            status=err.status,
+            code=err.code,
+            summary=err.summary,
+            details={**err.details, "claimed_fee": f"{claimed:.5f}"},
         )
 
     exp_fee = calc_taker_fee(shares, price, exp_rate, exponent=exponent, is_maker=False, formula=formula)

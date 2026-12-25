@@ -31,7 +31,9 @@ Rows do not need every column. Check #0 (`input_validity`) always runs on every 
 | `shares` | Order quantity (> 0) | `shares`, `size`, `quantity_shares` |
 | `price` | Claimed or limit price strictly in `(0, 1)` | `price`, `fill_price`, `claimed_fill_price` |
 | `claimed_fee` | Fee deducted by your backtest (`USDC`) | `claimed_fee`, `claimed_fee_usdc`, `fee`, `fee_usdc`, `taker_fee_usdc` |
-| `is_maker` | Boolean (`true` / `false`) | `is_maker` |
+| `explicit_rate` | Optional per-market fee rate overriding the static ledger (e.g. `0.025`) | `explicit_rate`, `fee_schedule_rate` |
+| `fee_exponent` | Optional per-market fee exponent (`>= 1`, default `1`) | `fee_exponent` |
+| `is_maker` | Strict boolean (`true`/`false`/`yes`/`no`/`1`/`0`) | `is_maker` |
 | `raw_clob_base_fee` | Raw value read from `/fee-rate` (flags `1000` misuse) | `raw_clob_base_fee`, `raw_base_fee` |
 | `version` | Gamma protocol version (`v1` or `v2`) | `version`, `protocol_version` |
 | `outcomes` | JSON list string or array (`["Down", "Up"]`) | `outcomes` |
@@ -60,7 +62,7 @@ polymarket-checks check my_trades.csv \
   --order-type FAK
 ```
 
-DuckDB pushes `token_id` and timestamp-window predicates down into Parquet so multi-gigabyte archives never load fully into memory. Events advance chronologically strictly up to each order's `decision_ts_ns + latency_ms` arrival timestamp; pass `--latency-ms -1` to skip L2 execution checks cleanly.
+DuckDB pushes `token_id` and upper-bound arrival timestamp filters down into Parquet while preserving deterministic `(recv_ts_ns, filename, file_row_number)` order (opening anchors and unsequenced `TICK_CHANGE` rows before the order window are retained by default). The state machine separates structural dependency (`(epoch, seq)` keyed by `(market_id, token_id)`) from causal visibility (`recv_ts_ns`), so late calibration snapshots never roll back applied deltas, and self-recorded books without `epoch`/`seq` remain compatible as long as events carry `recv_ts_ns` or `timestamp_ns`. Pass `--latency-ms -1` to skip L2 execution checks cleanly.
 
 ## Custom Column Mapping (`--map columns.toml`)
 

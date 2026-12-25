@@ -326,6 +326,65 @@ class CoreInvariantsTest(unittest.TestCase):
         assert dn_fill is not None
         self.assertEqual(dn_fill.filled_shares, Decimal("50"))
 
+    def test_causal_late_snapshot_gap_recovery_tick_and_truncation_invariance(self) -> None:
+        """Mirror real 2026-12-18 scenarios: late snapshots, gap recovery, unsequenced TICK_CHANGE, and truncation invariance."""
+        base_ns = 1_797_629_540_000_000_000
+        # 1. Late same-seq calibration snapshot (235435) must NOT mask DELTA 235444 depth drop (1972.01 -> 1932.01).
+        ev_235435 = [
+            {"market_id": "7890247", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 235435, "recv_ts_ns": base_ns + 1, "bids": [], "asks": [["0.95", "1972.01"]]},
+            {"market_id": "7890247", "token_id": "UP", "type": "DELTA", "epoch": "ep", "seq": 235436, "recv_ts_ns": base_ns + 2, "side": "ASK", "price": "0.99", "prev_size": "0", "new_size": "100"},
+            {"market_id": "7890247", "token_id": "UP", "type": "DELTA", "epoch": "ep", "seq": 235437, "recv_ts_ns": base_ns + 3, "side": "ASK", "price": "0.95", "prev_size": "1972.01", "new_size": "1932.01"},
+            # Late duplicate snapshot arrives after DELTA 235437
+            {"market_id": "7890247", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 235435, "recv_ts_ns": base_ns + 75_000_000, "bids": [], "asks": [["0.95", "1972.01"]]},
+        ]
+        # Before delta 235437 -> PASS 1950; after delta (and even after late snapshot) -> FAIL FOK 0.
+        od_before = {"trade_id": "o1", "market_id": "7890247", "token_id": "UP", "side": "BUY", "shares": "1950", "price": "0.95", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 2, "trade_time": base_ns + 2}
+        od_after = {**od_before, "trade_id": "o2", "decision_ts_ns": base_ns + 80_000_000, "trade_time": base_ns + 80_000_000}
+
+        rep_full_b = pmc.check_trades([od_before], book_events=ev_235435, requested_latency_ms=0, default_order_type="FOK")
+        rep_trunc_b = pmc.check_trades([od_before], book_events=[e for e in ev_235435 if e["recv_ts_ns"] <= od_before["decision_ts_ns"]], requested_latency_ms=0, default_order_type="FOK")
+        self.assertEqual((rep_full_b.results[-1].status, rep_full_b.results[-1].code), ("PASS", "BOOK_EXECUTION_OK"))
+        self.assertEqual(rep_full_b.results[-1].to_dict(), rep_trunc_b.results[-1].to_dict())
+
+        rep_full_a = pmc.check_trades([od_after], book_events=ev_235435, requested_latency_ms=0, default_order_type="FOK")
+        self.assertEqual((rep_full_a.results[-1].status, rep_full_a.results[-1].code, rep_full_a.results[-1].details["filled_shares"]), ("FAIL", "UNFILLABLE_AT_ARRIVAL_DEPTH", "0.000000"))
+
+        # 2. Missing predecessor (seq 204458) -> UNKNOWN; later full SNAPSHOT (204717) recovers; unsequenced TICK_CHANGE allows 0.999 sell.
+        ev_rec = [
+            {"market_id": "7890344", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 203952, "recv_ts_ns": base_ns + 10, "bids": [["0.99", "50"]], "asks": [["0.37", "10"]]},
+            {"market_id": "7890344", "token_id": "UP", "type": "DELTA", "epoch": "ep", "seq": 204458, "recv_ts_ns": base_ns + 20, "side": "BID", "price": "0.33", "prev_size": "0", "new_size": "100"},
+            {"market_id": "7890344", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 204717, "recv_ts_ns": base_ns + 30, "bids": [["0.99", "50"]], "asks": [["0.37", "884"]]},
+            {"market_id": "7890344", "token_id": "UP", "type": "DELTA", "epoch": "ep", "seq": 204450, "recv_ts_ns": base_ns + 40, "side": "BID", "price": "0.35", "prev_size": "0", "new_size": "200"},
+            {"market_id": "7890344", "token_id": "UP", "type": "TICK_CHANGE", "epoch": None, "seq": None, "recv_ts_ns": base_ns + 50, "tick_size": "0.001"},
+            {"market_id": "7890344", "token_id": "UP", "type": "DELTA", "epoch": "ep", "seq": 204718, "recv_ts_ns": base_ns + 60, "side": "BID", "price": "0.999", "prev_size": "0", "new_size": "25"},
+            {"market_id": "7890344", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 204717, "recv_ts_ns": base_ns + 70, "bids": [["0.99", "50"]], "asks": [["0.37", "884"]]},
+        ]
+        for ts, exp_st, exp_code in (
+            (base_ns + 25, "UNKNOWN", "UNANCHORED_AFTER_SEQ_GAP"),
+            (base_ns + 35, "PASS", "BOOK_EXECUTION_OK"),
+            (base_ns + 45, "PASS", "BOOK_EXECUTION_OK"),
+        ):
+            od = {"trade_id": f"r_{ts}", "market_id": "7890344", "token_id": "UP", "side": "BUY", "shares": "10", "price": "0.37", "asset": "BTC", "period": "5m", "decision_ts_ns": ts, "trade_time": ts}
+            full_r = pmc.check_trades([od], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results[-1]
+            trunc_r = pmc.check_trades([od], book_events=[e for e in ev_rec if e["recv_ts_ns"] <= ts], requested_latency_ms=0, default_order_type="FOK").results[-1]
+            self.assertEqual((full_r.status, full_r.code), (exp_st, exp_code))
+            self.assertEqual(full_r.to_dict(), trunc_r.to_dict())
+
+        od_tick = {"trade_id": "tk", "market_id": "7890344", "token_id": "UP", "side": "SELL", "shares": "10", "price": "0.999", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 75, "trade_time": base_ns + 75}
+        r_tk = pmc.check_trades([od_tick], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results[-1]
+        self.assertEqual((r_tk.status, r_tk.code, r_tk.details["filled_shares"]), ("PASS", "BOOK_EXECUTION_OK", "10.000000"))
+
+        # 3. scenario-receipt checks recv_ts_ns on orders in check_book_scenario.
+        sc_res, sc_fills = pmc.check_book_scenario(
+            events=[
+                {"type": "SNAPSHOT", "token_id": "T", "epoch": "e", "seq": 1, "recv_ts_ns": base_ns, "bids": [], "asks": [["0.70", "100"]]},
+                {"type": "SNAPSHOT", "token_id": "T", "epoch": "e", "seq": 2, "recv_ts_ns": base_ns + 500_000_000, "bids": [], "asks": [["0.50", "100"]]},
+            ],
+            orders=[{"order_id": "a", "token_id": "T", "side": "BUY", "limit_price": "0.50", "shares": "100", "recv_ts_ns": base_ns}],
+        )
+        self.assertEqual(sc_res.status, "PASS")
+        self.assertEqual(sc_fills[0].filled_shares, Decimal(0))
+
     def test_cutover_timestamp_boundaries(self) -> None:
         r_spot = pmc.lookup_settlement_rule("2026-08-06T23:59:59Z", domain="crypto_updown", period="5m")
         r_twap30 = pmc.lookup_settlement_rule("2026-08-07T00:00:00Z", domain="crypto_updown", period="5m")

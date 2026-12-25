@@ -94,7 +94,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     cov = report.metadata.get("coverage", {})
     missing_req = [
-        cat for cat in required if cat not in cov or cov[cat]["status"] in {"SKIPPED", "UNKNOWN"}
+        cat
+        for cat in required
+        if cat not in cov
+        or cov[cat]["status"] != "PASS"
+        or cov[cat]["total"] == 0
+        or cov[cat]["checked"] < cov[cat]["total"]
+    ]
+    partial_checked = [
+        cat
+        for cat, info in cov.items()
+        if isinstance(info, dict) and 0 < info.get("checked", 0) < info.get("total", 0)
     ]
     verified = report.verified_trading_checks
     exit_code = 0
@@ -102,7 +112,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         exit_code = 1
     elif missing_req:
         exit_code = 1
-    elif args.strict and (report.has_unknowns or report.has_warnings or verified == 0):
+    elif args.strict and (report.has_unknowns or report.has_warnings or verified == 0 or partial_checked):
         exit_code = 1
     elif verified == 0:
         exit_code = 2

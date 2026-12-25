@@ -176,6 +176,7 @@ class CliIntegrationTest(unittest.TestCase):
         book_events = [
             {
                 "type": "SNAPSHOT",
+                "recv_ts_ns": 1_797_588_000_000_000_000,
                 "token_id": "tok_yes",
                 "epoch": "e1",
                 "seq": 1,
@@ -187,6 +188,8 @@ class CliIntegrationTest(unittest.TestCase):
             json.dumps(
                 {
                     "trade_id": "stdin_1",
+                    "decision_ts_ns": 1_797_588_000_000_000_000,
+                    "recv_ts_ns": 1_797_588_000_000_000_000,
                     "trade_time": "2026-12-18T10:00:00Z",
                     "category": "crypto_updown_short",
                     "asset": "BTC",
@@ -204,14 +207,136 @@ class CliIntegrationTest(unittest.TestCase):
             book_p = Path(tmp) / "l2.json"
             book_p.write_text(json.dumps(book_events), encoding="utf-8")
             rc, out = self._run_cli(
-                ["check", "-", "--book-events", str(book_p), "--json"],
+                ["check", "-", "--book-events", str(book_p), "--latency-ms", "0", "--json"],
                 stdin_data=jsonl_rows,
             )
             self.assertEqual(rc, 0)
             rep = json.loads(out)
             self.assertEqual(rep["counts"]["FAIL"], 0)
             self.assertEqual(rep["counts"]["UNKNOWN"], 0)
-            self.assertEqual(rep["counts"]["PASS"], 2)
+            self.assertEqual(rep["counts"]["PASS"], 3)  # fee + clock + L2 execution
+
+            # Untimed book events must NEVER fall back to static preload in check_trades.
+            untimed_p = Path(tmp) / "untimed.json"
+            untimed_p.write_text(
+                json.dumps([{"type": "SNAPSHOT", "token_id": "tok_yes", "epoch": "e1", "seq": 1, "bids": [], "asks": [["0.50", "150"]]}]),
+                encoding="utf-8",
+            )
+            rc_u, out_u = self._run_cli(
+                ["check", "-", "--book-events", str(untimed_p), "--latency-ms", "0", "--strict", "--json"],
+                stdin_data=jsonl_rows,
+            )
+            self.assertEqual(rc_u, 1)
+            self.assertIn("MISSING_BOOK_EVENT_CLOCK", [r["code"] for r in json.loads(out_u)["results"]])
+
+    def test_adversarial_b1_to_b4_and_lightweight_compatibility(self) -> None:
+        t0 = 1_786_665_600_000_000_000  # 2026-08-14T00:00:00Z (historical rate=0.07)
+        snap = lambda seq=1, off=0, px="0.50", sz="100", **extra: {
+            "type": "SNAPSHOT", "token_id": "T", "epoch": "e", "seq": seq,
+            "recv_ts_ns": t0 + off, "asks": [[px, sz]], "bids": [], **extra,
+        }
+        base = {
+            "trade_id": "a", "price": "0.50", "shares": "100", "asset": "BTC", "period": "5m",
+            "trade_time": "2026-08-14T00:00:00Z", "token_id": "T", "market_id": "M",
+            "side": "BUY", "decision_ts_ns": str(t0), "recv_ts_ns": str(t0),
+        }
+
+        def run_case(rows, books, require="l2_execution", latency=0):
+            with tempfile.TemporaryDirectory() as tmp:
+                bp = Path(tmp) / "b.json"
+                bp.write_text(json.dumps(books), encoding="utf-8")
+                rc, out = self._run_cli(
+                    ["check", "-", "--book-events", str(bp), "--latency-ms", str(latency), "--strict", "--require", require, "--json"],
+                    stdin_data="\n".join(json.dumps(r) for r in rows) + "\n",
+                )
+                return rc, json.loads(out)
+
+        ev = [snap(px="0.70"), snap(2, 500_000_000)]
+        # Mixed untimed auxiliary row -> UNKNOWN (no static preload fallback)
+        rc, rep = run_case([base], ev + [{"type": "BBO", "token_id": "T"}])
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING_BOOK_EVENT_CLOCK", [r["code"] for r in rep["results"]])
+
+        # Contradictory timestamp_ns vs recv_ts_ns -> FAIL
+        rc, rep = run_case([base], [ev[0], {**ev[1], "timestamp_ns": t0}])
+        self.assertEqual(rc, 1)
+        self.assertIn("CONTRADICTORY_BOOK_EVENT_CLOCK", [r["code"] for r in rep["results"]])
+
+        # Missing trade_time still resolves Aug 14 fee 0.07 ($1.75000) via decision_ts_ns
+        no_tt = {k: v for k, v in base.items() if k != "trade_time"}
+        rc, rep = run_case([no_tt], [snap()])
+        self.assertEqual(rc, 0)
+        l2_row = [r for r in rep["results"] if r["code"] == "BOOK_EXECUTION_OK"][0]
+        self.assertEqual(l2_row["details"]["fee_usdc"], "1.75000")
+
+        # Unknown bool token -> FAIL INVALID_BOOLEAN_FLAG
+        rc, rep = run_case([{**base, "is_maker": "tru"}], [snap()])
+        self.assertEqual(rc, 1)
+        self.assertIn("INVALID_BOOLEAN_FLAG", [r["code"] for r in rep["results"]])
+
+        # Partial fees (1/2) -> --require fees exits 1
+        rc, _ = run_case([{**base, "claimed_fee": "1.75"}, {**base, "trade_id": "b"}], [snap()], require="fees", latency=-1)
+        self.assertEqual(rc, 1)
+
+        # Partial L2 (row b lacks token_id) -> --require l2_execution exits 1
+        row_b = {k: v for k, v in base.items() if k != "token_id"}
+        row_b["trade_id"] = "b"
+        rc, rep = run_case([base, row_b], [snap()])
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING_ORDER_FIELDS_FOR_L2", [r["code"] for r in rep["results"]])
+
+        # Bucket clock with future physical recv_ts_ns -> FAIL FUTURE_RECEIPT_LEAK
+        b_row = {**base, "recv_ts_ns": str(t0 + 1), "clock_source": "BUCKET_LABEL", "bucket_start_ns": str(t0 - 10**9), "bucket_width_ns": str(10**9)}
+        rc, rep = run_case([b_row], [snap()], require="clocks", latency=-1)
+        self.assertEqual(rc, 1)
+        self.assertIn("FUTURE_RECEIPT_LEAK", [r["code"] for r in rep["results"]])
+
+        # Post-resolution snapshot without resolved_ts_ms -> UNKNOWN
+        m_row = {**base, "close_ts_ms": t0 // 10**6 - 1, "is_post_resolution_snapshot": True}
+        rc, rep = run_case([m_row], [snap()], require="clocks", latency=-1)
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING_RESOLUTION_TIMESTAMP", [r["code"] for r in rep["results"]])
+
+        # Null element in positionIds -> FAIL MALFORMED_OUTCOME_PAIRING
+        n_row = {k: v for k, v in base.items() if k != "token_id"}
+        n_row.update({"version": "v2", "outcomes": '["Up","Down"]', "position_ids": '[null,"Y"]', "target_outcome": "Up"})
+        rc, rep = run_case([n_row], [snap()], require="identity", latency=-1)
+        self.assertEqual(rc, 1)
+        self.assertIn("MALFORMED_OUTCOME_PAIRING", [r["code"] for r in rep["results"]])
+
+        # Market/token mismatch -> FAIL TOKEN_MARKET_MISMATCH
+        rc, rep = run_case([base], [snap(market_id="N")])
+        self.assertEqual(rc, 1)
+        self.assertIn("TOKEN_MARKET_MISMATCH", [r["code"] for r in rep["results"]])
+
+        # Missing seq in native epoch & same-seq conflict & stale snapshot after gap -> UNKNOWN
+        rc, rep = run_case([base], [ev[0], snap(seq=None)])
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING_SEQ_IN_NATIVE_EPOCH", [r["code"] for r in rep["results"]])
+        rc, rep = run_case([base], [ev[0], snap()])
+        self.assertEqual(rc, 1)
+        self.assertIn("CONFLICTING_DUPLICATE_SEQ", [r["code"] for r in rep["results"]])
+        rc, rep = run_case([base], [snap(4, px="0.70"), {"type": "DELTA", "token_id": "T", "side": "ASK", "price": "0.50", "new_size": "80", "epoch": "e", "seq": 7, "recv_ts_ns": t0}, snap(1)])
+        self.assertEqual(rc, 1)
+        self.assertIn("UNANCHORED_AFTER_SEQ_GAP", [r["code"] for r in rep["results"]])
+
+        # Depth addition does NOT double-credit self-depletion (100 - 40 + 10 = 70 < 80)
+        rc, rep = run_case(
+            [{**base, "shares": "40"}, {**base, "trade_id": "b", "shares": "80", "decision_ts_ns": str(t0 + 2)}],
+            [snap(), snap(2, 1, sz="110")],
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("UNFILLABLE_AT_ARRIVAL_DEPTH", [r["code"] for r in rep["results"]])
+
+        # Epoch-free self-recorded book + per-row explicit_rate override work smoothly
+        simple_books = [
+            {"type": "SNAPSHOT", "recv_ts_ns": t0, "token_id": "T", "bids": [["0.48", "100"]], "asks": [["0.50", "120"]]},
+            {"type": "DELTA", "recv_ts_ns": t0 + 1, "token_id": "T", "side": "ASK", "price": "0.50", "prev_size": "120", "new_size": "100"},
+        ]
+        rc, rep = run_case([{**base, "explicit_rate": "0.02", "claimed_fee": "0.50000"}], simple_books, require="fees,l2_execution", latency=5)
+        self.assertEqual(rc, 0)
+        l2_r = [r for r in rep["results"] if r["code"] == "BOOK_EXECUTION_OK"][0]
+        self.assertEqual(l2_r["details"]["fee_usdc"], "0.50000")
 
 
 if __name__ == "__main__":

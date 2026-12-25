@@ -91,14 +91,26 @@ def check_clock_causality(
         )
 
     if is_post_resolution_snapshot:
-        too_early_close = cl_ms is None or dec_ns < cl_ms * 1_000_000
-        too_early_resolved = res_ms is not None and dec_ns < res_ms * 1_000_000
-        if too_early_close or too_early_resolved:
+        if cl_ms is None or dec_ns < cl_ms * 1_000_000:
             return CheckResult(
                 status="FAIL",
                 code="POST_RESOLUTION_SNAPSHOT_LEAK",
-                summary="Post-resolution snapshot (e.g. Gamma outcomePrices=['1','0']) used before resolution.",
+                summary="Post-resolution snapshot (e.g. Gamma outcomePrices=['1','0']) used before close_ts_ms.",
                 details={"decision_ts_ns": str(dec_ns)},
+            )
+        if res_ms is None:
+            return CheckResult(
+                status="UNKNOWN",
+                code="MISSING_RESOLUTION_TIMESTAMP",
+                summary="Post-resolution snapshot requires resolved_ts_ms; close_ts_ms alone does not confirm resolution.",
+                details={"decision_ts_ns": str(dec_ns), "close_ts_ms": cl_ms},
+            )
+        if dec_ns < res_ms * 1_000_000:
+            return CheckResult(
+                status="FAIL",
+                code="POST_RESOLUTION_SNAPSHOT_LEAK",
+                summary="Post-resolution snapshot (e.g. Gamma outcomePrices=['1','0']) used before resolved_ts_ms.",
+                details={"decision_ts_ns": str(dec_ns), "resolved_ts_ms": res_ms},
             )
 
     if uses_settlement_label:
@@ -127,6 +139,24 @@ def check_clock_causality(
                     "decision_ts_ns": str(dec_ns),
                 },
             )
+
+    eff_avail_ns = (
+        max(avail_ns, rec_ns)
+        if (avail_ns is not None and rec_ns is not None)
+        else (avail_ns if avail_ns is not None else rec_ns)
+    )
+    if eff_avail_ns is not None and eff_avail_ns > dec_ns:
+        leak_ms = (eff_avail_ns - dec_ns) / 1e6
+        return CheckResult(
+            status="FAIL",
+            code="FUTURE_RECEIPT_LEAK",
+            summary=f"Observation arrived {leak_ms:.3f}ms after decision_ts_ns.",
+            details={
+                "available_ts_ns": str(eff_avail_ns),
+                "decision_ts_ns": str(dec_ns),
+                "lookahead_ms": round(leak_ms, 3),
+            },
+        )
 
     if src == "BUCKET_LABEL":
         if bstart_ns is None or bwidth_ns is None or bwidth_ns <= 0:
@@ -169,26 +199,12 @@ def check_clock_causality(
             details={"available_ts_ns": str(bucket_close_ns), "decision_ts_ns": str(dec_ns)},
         )
 
-    eff_avail_ns = max(avail_ns, rec_ns) if (avail_ns is not None and rec_ns is not None) else (avail_ns if avail_ns is not None else rec_ns)
     if src == "UNKNOWN" or eff_avail_ns is None:
         return CheckResult(
             status="UNKNOWN",
             code="MISSING_AVAILABLE_CLOCK",
             summary="No physical recv_ts_ns or available_ts_ns bound supplied; causality cannot be proven.",
             details={"exchange_ts_ms": exch_ms, "decision_ts_ns": str(dec_ns)},
-        )
-
-    if eff_avail_ns > dec_ns:
-        leak_ms = (eff_avail_ns - dec_ns) / 1e6
-        return CheckResult(
-            status="FAIL",
-            code="FUTURE_RECEIPT_LEAK",
-            summary=f"Observation arrived {leak_ms:.3f}ms after decision_ts_ns.",
-            details={
-                "available_ts_ns": str(eff_avail_ns),
-                "decision_ts_ns": str(dec_ns),
-                "lookahead_ms": round(leak_ms, 3),
-            },
         )
 
     return CheckResult(

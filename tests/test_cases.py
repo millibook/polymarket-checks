@@ -75,6 +75,40 @@ class BundledCaseVectorsTest(unittest.TestCase):
             self.assertTrue(rep.has_failures)
             self.assertEqual(rep.counts["FAIL"], 1)
 
+        def mutate_null_code(name: str):
+            data = orig_loader(name)
+            if name == "fees":
+                data = {
+                    **data,
+                    "cases": [
+                        {**c, "expected": {**c["expected"], "code": None} if idx == 0 else c["expected"]}
+                        for idx, c in enumerate(data["cases"])
+                    ],
+                }
+            return data
+
+        with patch.object(checks_mod, "load_case_suite", side_effect=mutate_null_code):
+            rep = pmc.run_builtin_cases()
+            self.assertTrue(rep.has_failures)
+            self.assertEqual(rep.counts["FAIL"], 1)
+
+        def inject_unknown_key(name: str):
+            data = orig_loader(name)
+            if name == "clocks":
+                data = {
+                    **data,
+                    "cases": [
+                        {**c, "expected": {**c["expected"], "typo_field": "x"} if idx == 0 else c["expected"]}
+                        for idx, c in enumerate(data["cases"])
+                    ],
+                }
+            return data
+
+        with patch.object(checks_mod, "load_case_suite", side_effect=inject_unknown_key):
+            rep = pmc.run_builtin_cases()
+            self.assertTrue(rep.has_failures)
+            self.assertEqual(rep.counts["FAIL"], 1)
+
     def test_demo_summary_consistency(self) -> None:
         demo = pmc.load_case_suite("demo_summary")
         self.assertEqual(demo["fee_case"]["historical_fee_usdc"], "1.75000")

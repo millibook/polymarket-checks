@@ -9,6 +9,15 @@ from ._resources import load_polymarket_ledger, parse_utc_timestamp_s
 from ._types import CheckResult
 
 
+def _coerce_id_elem(value: Any, field_name: str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(f"Invalid element in {field_name}: {value!r}")
+    text = str(value).strip()
+    if not text:
+        raise ValueError(f"Empty element in {field_name}")
+    return text
+
+
 def _parse_str_list(raw: str | list[Any] | tuple[Any, ...] | None, field_name: str) -> list[str] | None:
     if raw is None:
         return None
@@ -19,9 +28,9 @@ def _parse_str_list(raw: str | list[Any] | tuple[Any, ...] | None, field_name: s
         parsed = json.loads(s)
         if not isinstance(parsed, list):
             raise ValueError(f"{field_name} JSON string did not decode to a list")
-        return [str(x) for x in parsed]
+        return [_coerce_id_elem(x, field_name) for x in parsed]
     if isinstance(raw, (list, tuple)):
-        return [str(x) for x in raw]
+        return [_coerce_id_elem(x, field_name) for x in raw]
     raise ValueError(f"Unsupported {field_name} container: {type(raw).__name__}")
 
 
