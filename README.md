@@ -2,34 +2,146 @@
 
 **English** | [简体中文](https://github.com/millibook/polymarket-checks/blob/main/README.zh-CN.md)
 
-Offline correctness checks for Polymarket backtests and trade logs. Bring your own CSV, JSONL, Parquet, or DataFrame export. No strategy rewrite, no API key, no network calls, and zero runtime dependencies on Python 3.11+.
+`polymarket-checks` is a lightweight diagnostic tool (CLI and Python library) that checks **Polymarket backtest outputs for calculation bugs and hidden data leaks**.
 
 [![CI](https://github.com/millibook/polymarket-checks/actions/workflows/ci.yml/badge.svg)](https://github.com/millibook/polymarket-checks/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/polymarket-checks.svg)](https://pypi.org/project/polymarket-checks/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569.svg)](https://github.com/millibook/polymarket-checks/blob/main/LICENSE)
 
-You do not need any external dataset to use this tool. It audits your own exported trades directly and never locks you to a specific data vendor.
+## What Backtest Bugs It Catches
 
-```bash
-# Audit your own trade export offline (no order-book file required)
-uvx polymarket-checks check my_trades.csv
+Pass exported backtest trades into the tool to check offline for the five most common sources of inflated Polymarket backtest PnL:
 
-# Run recorded empirical benchmarks + live self-test of all 50 regression vectors
-uvx polymarket-checks demo
+1. **Historical fee errors**: Polymarket has changed fee schedules multiple times. In August 2026 BTC 5-minute taker fills paid `0.07`, whereas querying Gamma today returns `0.01`, understating fees by 85.7%. Other bots misread `/fee-rate`'s `1000` boolean flag as a fee multiplier.
+2. **1-second snapshot look-ahead**: Many 1-second snapshot feeds timestamp rows with the start of the second while storing the end-of-second order book (+998 ms median lag), letting signals at the start of a second peek at end-of-second quotes.
+3. **Settlement regime flips**: BTC 5-minute markets switched to Chainlink 60-second TWAP on Aug 14, 2026. On narrow closes, instantaneous spot prices frequently disagree with official TWAP settlement (8.00% across 863 public rounds).
+4. **Reversed outcome or V2 token IDs**: Some markets reverse `outcomes` ordering, and Protocol V2 markets move IDs to `positionIds`. Hardcoding index `0` silently buys the wrong side.
+5. **Latency-blind fills and reused liquidity**: Evaluating fills at last trade prints or 0 ms resting quotes misses liquidity swept within 200 ms and double-spends resting size across sequential orders.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg">
+  <img alt="Polymarket backtest diagnostics: 1s bucket clock leak, millisecond latency decay, and 60s TWAP settlement flips" src="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg" width="100%">
+</picture>
+
+## Lightweight and Easy to Drop In
+
+- **Standalone, no strategy changes**: Built on the Python 3.11+ standard library and runs offline. Existing backtest or bot code stays untouched; only the exported trade records are checked.
+- **Works with partial data**: Checks run strictly on whichever columns are present. A plain trade table (with no order-book file) covers fees, clocks, asset mapping, and settlement labels. Adding millisecond L2 books (self-recorded WebSocket logs or Parquet files) unlocks arrival-depth and self-depletion replay. Missing fields are skipped with clear reasons instead of crashing.
+- **Compatible with existing exports**: Reads CSV, JSONL, Parquet, Pandas, Polars, PyArrow, and DuckDB directly. Automatically maps common column aliases across 38 canonical fields (such as `size`, `fee`, and `timestamp`), ordinary floats, and `s`/`ms`/`us`/`ns` epoch timestamps, with an optional 4-line TOML `--map` file for custom headers. Independent of any specific data vendor.
+
+## Quickstart
+
+### 10-Second Input-to-Output Example
+
+Two real BTC 5-minute market records checked with zero order-book files, using everyday column names (`fee`, `settlement_price`) and plain Python floats:
+
+```python
+import polymarket_checks as pmc
+
+trades = [
+    # Real market btc-updown-5m-1786665600 (Aug 14, 2026): backtest used live Gamma 0.01 -> 0.0375 USDC
+    {
+        "order_id": "aug14_1",
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-08-14T00:03:00Z",
+        "side": "BUY",
+        "shares": 20,
+        "price": 0.25,
+        "fee": 0.0375,
+    },
+    # Real market btc-updown-5m-1797591600 (Dec 18, 2026): close spot 44609.36 > strike, backtest claimed UP
+    {
+        "order_id": "dec18_2",
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-18T11:03:44.525Z",
+        "side": "BUY",
+        "shares": 200,
+        "price": 0.53,
+        "fee": 2.491,
+        "price_to_beat": 44581.97787573429,
+        "close_spot": 44609.3571891702,
+        "settlement_price": 44577.06682363082,
+        "claimed_winner": "UP",
+    },
+]
+
+report = pmc.check_trades(trades, requested_latency_ms=None)
+for r in report.results:
+    print(f"[{r.status:<4}] {r.code}: {r.summary}")
 ```
 
-## Real Market Walkthrough
+Output flags the exact rows and discrepancies:
 
-`examples/sample_trades.csv` holds six rows taken from real Polymarket BTC 5-minute markets. Every `market_id`, 77-digit token ID, timestamp, strike, and settlement value maps to a public Gamma market or the 2026-12-18 UTC Parquet archive:
+```text
+[FAIL] HISTORICAL_FEE_MISMATCH: [aug14_1] Claimed fee $0.03750 disagrees with historical rule crypto-updown-short-pre-20261120 (rate=0.07 -> expected $0.26250, delta -0.22500 USDC / -85.7%).
+[PASS] FEE_OK: [dec18_2] Fee $2.49100 matches rule btc-updown-short-20261120 (rate=0.05).
+[FAIL] SPOT_VS_TWAP_SETTLEMENT_FLIP: [dec18_2] Claimed winner UP contradicts official 60s TWAP outcome DOWN (price_to_beat=44581.97787573429, settlement_price=44577.06682363082).
+```
 
-- Market `3555764` (`btc-updown-5m-1786665600`, Aug 14, 2026): Gamma currently returns `feeSchedule.rate = 0.01`, which estimates 0.03750 USDC on a 20-share fill at 0.25. Verified `/v2/activity` taker fills from that round paid `rate = 0.07`, or 0.26250 USDC, an 85.7% understatement.
-- Market `7890247` (`btc-updown-5m-1797629400`, Dec 18, 2026): The 1-second snapshot bucket labeled `ts_s = 1797629400` stores the end-of-second book at `exchange_ts_ms = 1797629400999`. Matching it at 21:30:00.050Z peeks 949.0 ms ahead.
-- Market `7878648` (`btc-updown-5m-1797591600`, Dec 18, 2026): Close spot finished at 44,609.36, above the 44,581.98 strike. Official Chainlink 60s TWAP settled at 44,577.07, flipping the outcome to `DOWN`.
-- Market `7890314` (`btc-updown-5m-1797629700`, Dec 18, 2026): Protocol V2 market where the strategy targeted `Down` but hardcoded `positionIds[0]`, buying the `Up` asset instead.
-- Market `7890344` (`btc-updown-5m-1797630000`, Dec 18, 2026): 104 shares rested at 0.46 at decision time, then got swept to 0.52 within 180 ms.
-- Market `7890247` (`btc-updown-5m-1797629400`, Dec 18, 2026): Clean control order at limit 0.57 for 100 shares, where depth stayed available past +205 ms.
+DataFrames can be passed straight in without writing intermediate CSVs:
 
-Running `polymarket-checks check examples/sample_trades.csv` without any order-book file catches the first four bugs immediately and exits `1`:
+```python
+import polars as pl
+import polymarket_checks as pmc
+
+# Keep 77-digit Polymarket asset IDs as strings (exceeds Polars i128)
+df = pl.read_csv("examples/sample_trades.csv", infer_schema=False)
+report = pmc.check_trades(df, requested_latency_ms=None)
+print(report.counts)
+# {'PASS': 14, 'FAIL': 4, 'WARN': 0, 'UNKNOWN': 0, 'SKIPPED': 0}
+```
+
+### Install and Run via CLI
+
+```bash
+# Run directly with uvx
+uvx polymarket-checks check my_trades.csv
+uvx polymarket-checks demo                 # Recorded empirical benchmarks + 50 regression vectors
+
+# Or install via pip (add [parquet] to read Parquet L2 books)
+pip install polymarket-checks
+pip install 'polymarket-checks[parquet]'
+```
+
+## Full CLI Walkthrough
+
+`examples/sample_trades.csv` holds six real Polymarket BTC 5-minute market records from public Gamma markets and the 2026-12-18 UTC Parquet archive:
+
+| Record ID | Market slug | Date | Scenario |
+|---|---|---|---|
+| `mkt3555764_aug14_fee` | `btc-updown-5m-1786665600` | Aug 14, 2026 | Gamma returns `rate = 0.01`, actual fills paid `0.07` |
+| `mkt7890247_1s_bucket` | `btc-updown-5m-1797629400` | Dec 18, 2026 | 1s bucket `ts_s = 1797629400` stores end-of-second `1797629400999` quote |
+| `mkt7878648_twap_flip` | `btc-updown-5m-1797591600` | Dec 18, 2026 | Close spot 44,609.36 exceeded strike; 60s TWAP 44,577.07 settled `DOWN` |
+| `mkt7890314_index0_bug` | `btc-updown-5m-1797629700` | Dec 18, 2026 | V2 market targeted `Down`, code wrongly picked `positionIds[0]` |
+| `mkt7890344_l2_swept` | `btc-updown-5m-1797630000` | Dec 18, 2026 | 104 shares rested at 0.46, swept to 0.52 within 180 ms |
+| `mkt7890247_clean_pass` | `btc-updown-5m-1797629400` | Dec 18, 2026 | Limit 0.57 buy for 100 shares, depth available past +205 ms |
+
+Running against the trade CSV alone exits `1`:
+
+```bash
+polymarket-checks check examples/sample_trades.csv
+```
+
+Summary output:
+
+```text
+Polymarket Backtest Verification Report · rows=6 · PASS=14 FAIL=4 WARN=0 UNKNOWN=1 SKIPPED=0
+Check coverage:
+  input_validity  6/6  PASS   
+  fees            6/6  FAIL   
+  identity        4/6  FAIL   
+  clocks          4/6  FAIL   
+  settlement      4/6  FAIL   
+  l2_execution    0/6  UNKNOWN  (Supply --book-events (.json, .jsonl, or canonical book_deltas.parquet))
+```
+
+<details>
+<summary>Expand full verbatim 25-line CLI output</summary>
 
 ```text
 Polymarket Backtest Verification Report · rows=6 · PASS=14 FAIL=4 WARN=0 UNKNOWN=1 SKIPPED=0
@@ -62,7 +174,9 @@ Check coverage:
 [UNKNOWN] MISSING_MILLISECOND_L2_BOOK: Execution feasibility at +205ms cannot be verified from trade rows or 1s snapshots alone; supply millisecond L2 events (--book-events).
 ```
 
-Adding your own WebSocket JSONL or Parquet order-book stream checks chronological arrival depth and self-depletion:
+</details>
+
+Passing a millisecond L2 book stream (self-recorded JSON/JSONL or Parquet) checks arrival depth at `decision_ts_ns + 205ms`:
 
 ```bash
 uvx --from 'polymarket-checks[parquet]' polymarket-checks check examples/sample_trades.csv \
@@ -71,51 +185,27 @@ uvx --from 'polymarket-checks[parquet]' polymarket-checks check examples/sample_
   --order-type FOK
 ```
 
-With the real 2026-12-18 L2 replay, the `l2_execution` section flips from `UNKNOWN` to `6/6 FAIL` (the four rows missing `token_id` or sub-second clock precision stay explicitly `UNKNOWN`):
+The four rows missing `token_id` or sub-second clock precision stay `UNKNOWN`, while the two fully timed orders produce:
 
 ```text
 [PASS   ] BOOK_EXECUTION_OK: [mkt7890247_clean_pass] Order mkt7890247_clean_pass FILLED: filled 100/100 shares (fee=$1.23200).
 [FAIL   ] UNFILLABLE_AT_ARRIVAL_DEPTH: [mkt7890344_l2_swept] Claimed 100 sh at limit 0.46, but only 0 sh available at +205ms (UNFILLED_FOK).
 ```
 
-Calling from Python accepts Pandas, Polars, PyArrow, or DuckDB tables directly with no intermediate CSV export:
+## Progressive Checks and Exit Codes
 
-```python
-import polars as pl
-import polymarket_checks as pmc
+Tables do not need every column upfront. Each check group turns on automatically based on available fields:
 
-# Keep 77-digit Polymarket token IDs as strings (exceeds Polars i128)
-df = pl.read_csv("examples/sample_trades.csv", infer_schema=False)
-report = pmc.check_trades(df, requested_latency_ms=None)
-print(report.counts)
-# {'PASS': 14, 'FAIL': 4, 'WARN': 0, 'UNKNOWN': 0, 'SKIPPED': 0}
-```
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg">
-  <img alt="Polymarket backtest checks: 1s bucket clock leak, linear L2 latency decay, and 60s TWAP settlement flips" src="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg" width="100%">
-</picture>
-
-## Input Compatibility and Progressive Checks
-
-You do not need every column on day one. Check coverage scales with whatever fields your export already has:
-
-| Columns Present | Checks That Run | What Missing Columns Produce |
+| Columns or Flags Present | Checks Enabled | Remaining Groups |
 |---|---|---|
-| Minimal trade log (`trade_time`, `side`, `shares`, `price`) | Input validity: negative shares, price outside (0, 1), invalid side, duplicate `trade_id`, bad timestamps | Unchecked groups stay `SKIPPED` |
-| Add `claimed_fee`, `asset`, `period` | Historical fee schedule lookup, `/fee-rate` `1000` flag misuse, Maker fee check | Other groups stay `SKIPPED` |
-| Add `outcomes`, `target_outcome`, `clobTokenIds` or `positionIds` | V1/V2 outcome-to-asset alignment and duplicate or missing ID checks | Other groups stay `SKIPPED` |
-| Add `decision_ts_ns`, `recv_ts_ns`, `exchange_ts_ms` | Six-clock causality, 1s bucket-label look-ahead, future receipt leaks | Other groups stay `SKIPPED` |
-| Add `price_to_beat`, `official_settlement_price`, `claimed_winner` | Chainlink spot vs 30s/60s TWAP cutovers and outcome flip detection | Missing anchors return `UNKNOWN` |
-| Pass `--book-events` (JSON, JSONL, or Parquet) | Chronological L2 arrival replay, self-depletion, tick checks, gap handling | Self-recorded books without `epoch`/`seq` work if they carry `recv_ts_ns` or `timestamp_ns` |
+| Minimal trade log: `trade_time`, `side`, `shares`, `price` | Input validity (negative shares, price outside (0, 1), bad side, duplicate `trade_id`, bad timestamps) | `SKIPPED` |
+| Add `claimed_fee` (or `fee`), `asset`, `period` | Historical fee schedule, `/fee-rate` `1000` flag check, Maker fee rule | Remaining `SKIPPED` |
+| Add `outcomes`, `target_outcome`, `clobTokenIds` or `positionIds` | V1/V2 outcome-to-asset alignment | Remaining `SKIPPED` |
+| Add `decision_ts_ns`, `recv_ts_ns`, `exchange_ts_ms` | Six-clock causality and 1s bucket-label look-ahead | Remaining `SKIPPED` |
+| Add `price_to_beat`, `official_settlement_price`, `claimed_winner` | Chainlink spot, 30s/60s TWAP cutovers, outcome flip check | Missing anchors return `UNKNOWN` |
+| Pass `--book-events` | Arrival depth, self-depletion, tick checks, gap recovery | Streams without `epoch`/`seq` work if `recv_ts_ns` or `timestamp_ns` is present |
 
-Practical defaults designed for existing pipelines:
-
-- **Input formats**: CSV, JSONL, NDJSON, JSON array, `stdin` pipes (`check -`), Parquet (with optional `polymarket-checks[parquet]`), `list[dict]`, Pandas `DataFrame`, Polars `DataFrame`, PyArrow `Table`, and DuckDB `Relation`.
-- **Zero-rename headers**: Recognizes 38 canonical fields with conservative aliases (`size`, `fee`, `timestamp`, `coin`, `timeframe`, and more). Unusual headers take a 4-line TOML file via `--map columns.toml`.
-- **Safe type parsing**: Table ingestion converts ordinary Python floats to exact `Decimal` values (`allow_float=False` disables this). Timestamps auto-detect ISO-8601 plus integer epoch seconds, milliseconds, microseconds, and nanoseconds. Per-market `explicit_rate` and `fee_exponent` override the static ledger when provided.
-- **No silent green CI**: A slim CSV missing fee, identity, clock, and settlement columns prints exactly what ran and exits `2` rather than returning `0`. Add `--strict` or `--require fees,clocks` to fail CI on incomplete coverage.
+On a two-row minimal CSV lacking fee, identity, clock, and settlement columns, the CLI reports what was skipped, suggests the missing column names, and exits `2` so CI never mistakes an empty run for a pass:
 
 ```text
 Polymarket Backtest Verification Report · rows=2 · PASS=0 FAIL=0 WARN=0 UNKNOWN=1 SKIPPED=0
@@ -132,26 +222,29 @@ Check coverage:
 No trading assumptions were verified. Add claimed_fee/asset/period, decision_ts_ns/recv_ts_ns, or pass --map columns.toml (exit 2 prevents silent CI green).
 ```
 
-Exit codes: `0` clean with at least one verified trading check, `1` failure or `--strict`/`--require` miss, `2` zero trading checks verified.
+- Exit `0`: zero failures and at least one verified trading check.
+- Exit `1`: failure detected, or `--strict` / `--require fees,clocks` not met.
+- Exit `2`: zero failures, but zero trading checks verified.
+- Flags: `--map columns.toml` for custom column headers, `--json` for structured output, `--latency-ms -1` to skip L2 execution checks. Full alias list in [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md).
 
-## Modules and Standalone Functions
+## Modules, Agent Skill, and Test Vectors
 
-Every CLI check calls the same exported Python functions. Full signatures live in [docs/api.md](https://github.com/millibook/polymarket-checks/blob/main/docs/api.md) and column aliases in [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md).
+Every CLI check invokes the same Python functions. Full signatures live in [docs/api.md](https://github.com/millibook/polymarket-checks/blob/main/docs/api.md):
 
-| Area | What It Checks | Python Entry Point | Module |
+| Module | Scope | Entry Points | File |
 |---|---|---|---|
-| Batch audit | Full table check across input sanity and all rules below | `check_trades()` | `checks.py` |
-| Historical fees | Gamma `feeSchedule` drift, `/fee-rate` `1000` flag misuse, Maker charged Taker fee, post-Nov-20 BTC vs non-BTC tiers | `check_fee()`, `calc_taker_fee()`, `resolve_fee_parameters()` | `fees.py` |
-| V1/V2 identity | Reversed `outcomes`, index-0 bugs, duplicate asset IDs, missing V2 `positionIds`, `/markets/keyset` defaults | `resolve_outcome_asset()`, `check_keyset_query()` | `identity.py` |
-| Settlement regimes | Chainlink spot, 30s TWAP, and 60s TWAP cutovers, missing anchors, spot-vs-TWAP flips | `check_settlement()` | `settlement.py` |
-| Six-clock causality | 1s bucket labels posing as receipt clocks, `available_ts_ns < recv_ts_ns`, epoch unit mismatches, early settlement labels | `check_clock_causality()`, `parse_timestamp_ns()` | `clocks.py` |
-| Chronological L2 replay | Native `(epoch, seq)` dependencies separated from `recv_ts_ns` visibility, late snapshots, self-depletion, tick checks, gap recovery | `OrderBookVerifier`, `check_book_scenario()` | `book.py` |
+| Batch audit | Input validity plus all rules below | `check_trades()` | `checks.py` |
+| Historical fees | Gamma drift, `/fee-rate` `1000` flag misuse, Maker fee rule, post-Nov-20 BTC vs non-BTC tiers | `check_fee()`, `calc_taker_fee()`, `resolve_fee_parameters()` | `fees.py` |
+| V1/V2 identity | Reversed `outcomes`, index-0 bugs, duplicate IDs, missing V2 `positionIds`, keyset defaults | `resolve_outcome_asset()`, `check_keyset_query()` | `identity.py` |
+| Settlement regimes | Chainlink spot, 30s and 60s TWAP cutovers, missing anchors, outcome flips | `check_settlement()` | `settlement.py` |
+| Six-clock causality | 1s bucket start labels, `available_ts_ns < recv_ts_ns`, epoch unit mismatches, early settlement labels | `check_clock_causality()`, `parse_timestamp_ns()` | `clocks.py` |
+| L2 order-book replay | Native `(epoch, seq)` dependencies separated from `recv_ts_ns` visibility, late snapshots, self-depletion, gap recovery | `OrderBookVerifier`, `check_book_scenario()` | `book.py` |
 
-See `examples/check_my_data.py` and `examples/execution_cost_matrix.py` for runnable scripts.
+More runnable examples live in `examples/check_my_data.py` and `examples/execution_cost_matrix.py`.
 
-## Agent Skill and Cross-Language Vectors
+`cases/` contains 50 language-agnostic JSON test vectors with 64-bit nanosecond values serialized as decimal strings so JS/TS `JSON.parse` stays lossless. Run `uvx polymarket-checks selftest --json` to execute them.
 
-Copy the concise rule pack (under 500 tokens) and three reference docs into your coding agent:
+`skills/polymarket-checks` packages a concise coding-agent skill (under 500 tokens) plus three reference docs:
 
 ```bash
 # Claude Code
@@ -164,31 +257,23 @@ mkdir -p ~/.codex/skills && cp -r skills/polymarket-checks ~/.codex/skills/
 mkdir -p .cursor/skills && cp -r skills/polymarket-checks .cursor/skills/
 ```
 
-The 50 JSON test vectors in `cases/` serialize 64-bit nanosecond values as decimal strings so TypeScript, JavaScript, Go, Rust, and Python implementations match without precision loss:
+## Optional Public Test Datasets, Limits, and License
 
-```bash
-uvx polymarket-checks selftest --json
-```
+Auditing local backtests requires no external dataset. If no recorded millisecond L2 stream is on hand, two free public datasets let users test L2 replay end to end:
 
-## Research Coverage and Limits
+- [polymarket-l2-starter](https://github.com/millibook/polymarket-l2-starter): 93 MiB single-day Parquet sample from Dec 18, 2026 UTC with replay scripts (MIT code).
+- [Hugging Face 3-day BTC 5m benchmark](https://huggingface.co/datasets/millibook/polymarket-btc-5m-l2-3d): 864 settled BTC 5m rounds from Dec 21–23, 2026 UTC with 587M `book_deltas` (CC BY 4.0).
 
-| Metric | Current Public Evidence | Status |
+Current empirical coverage and v0.1 boundaries (reproduction details in [docs/evidence.md](https://github.com/millibook/polymarket-checks/blob/main/docs/evidence.md), full limits in [docs/limitations.md](https://github.com/millibook/polymarket-checks/blob/main/docs/limitations.md)):
+
+| Metric | Public Evidence | Status |
 |---|---|---|
 | BTC 5m TWAP settlement flips | 69 / 863 closes (8.00%) on HF Dec 21–23 · 23 / 287 (8.01%) on Dec 18 | Verified, 4 days total |
 | 1s snapshot clock offset | +998 ms median across 518,400 HF snapshots and 172,800 Dec 18 snapshots | Verified, end-of-bucket is lower bound |
-| Millisecond L2 latency sweep | 3 markets, n=21 paired signals (205 ms, 500 USDC walk: -0.86¢/sh +10s markout) | Illustrative small sample |
-| Multi-month fee and regime stability | Requires continuous archives spanning multiple market regimes | Unknown on 3-day slice |
-| Passive Maker queue fill probability | `is_maker=true` returns `UNKNOWN (MAKER_QUEUE_UNMODELED)` | Out of scope in v0.1 |
+| Millisecond L2 latency sweep | 3 markets, n=21 paired signals (205 ms, 500 USDC walk: -0.86 cents/sh +10s markout) | Illustrative small sample |
+| Multi-month fee and regime stability | Requires continuous multi-month archives across regimes | Outside 3-day slice |
+| Passive Maker queue fill probability | `is_maker=true` returns `UNKNOWN` | Out of scope in v0.1 |
 
-Exact reproduction steps are in [docs/evidence.md](https://github.com/millibook/polymarket-checks/blob/main/docs/evidence.md) and explicit boundaries in [docs/limitations.md](https://github.com/millibook/polymarket-checks/blob/main/docs/limitations.md).
-
-## Optional Public Benchmarks and License
-
-`polymarket-checks` works standalone on your own data. If you do not yet have recorded historical L2 order-book streams locally, two free public datasets let you test replay end to end:
-
-- [polymarket-l2-starter](https://github.com/millibook/polymarket-l2-starter): 93 MiB single-day sample from Dec 18, 2026 UTC with Python replay scripts (MIT code).
-- [Hugging Face 3-day BTC 5m benchmark](https://huggingface.co/datasets/millibook/polymarket-btc-5m-l2-3d): 864 settled BTC 5m rounds from Dec 21–23, 2026 UTC with 587M `book_deltas` (CC BY 4.0).
-
-Maintained by [Millibook](https://millibook.com). Zero telemetry, zero accounts, zero API keys. Multi-month archives beyond those free slices are listed at [millibook.com/en/pricing](https://millibook.com/en/pricing) with per-table start dates at [millibook.com/en/quality](https://millibook.com/en/quality).
+Maintained by [Millibook](https://millibook.com). Specifications and table start dates for extended multi-month archives are listed at [millibook.com/en/pricing](https://millibook.com/en/pricing) and [millibook.com/en/quality](https://millibook.com/en/quality).
 
 Report bugs or upstream Polymarket rule changes via [GitHub Issues](https://github.com/millibook/polymarket-checks/issues). Code, docs, and test vectors are released under the [MIT License](https://github.com/millibook/polymarket-checks/blob/main/LICENSE).

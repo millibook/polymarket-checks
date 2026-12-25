@@ -2,34 +2,146 @@
 
 [English](https://github.com/millibook/polymarket-checks/blob/main/README.md) | **简体中文**
 
-面向已有 Polymarket 回测或实盘成交表的离线核验工具。拿你自己的 CSV、JSONL、Parquet 或 DataFrame 直接跑。不用改写策略，不用申请密钥，不联网，零运行时第三方依赖，支持 Python 3.11+。
+`polymarket-checks` 是一个检查 **Polymarket 回测结果本身是否存在隐藏 Bug** 的轻量诊断工具，提供命令行和 Python 库。
 
 [![CI](https://github.com/millibook/polymarket-checks/actions/workflows/ci.yml/badge.svg)](https://github.com/millibook/polymarket-checks/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/polymarket-checks.svg)](https://pypi.org/project/polymarket-checks/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569.svg)](https://github.com/millibook/polymarket-checks/blob/main/LICENSE)
 
-工具不绑定任何数据源。手头有一份自己的回测成交导出就能用，无需先下载外部数据集。
+## 能排查哪 5 类回测问题
 
-```bash
-# 直接核验你自己的成交导出，无需盘口文件
-uvx polymarket-checks check my_trades.csv
+写好的回测跑出漂亮收益后，把导出的交易记录丢进来，工具会离线逐笔排查以下 5 类最常见的回测失真问题：
 
-# 查看已记录的实证基准，并现场自检全部 50 条跨语言回归向量
-uvx polymarket-checks demo
+1. **历史手续费算错**：Polymarket 多次调整过费率。例如 2026 年 8 月 BTC 5 分钟吃单实际按 `0.07` 扣费，现在查官方 Gamma 接口却返回 `0.01`，直接少算 85.7% 手续费；或者误把 `/fee-rate` 返回的开关标志 `1000` 当成费率计算。
+2. **秒级数据偷看未来价格**：许多 1 秒盘口快照用整秒起点打时间戳，内部存的却是该秒结束时的盘口（中位晚 998 毫秒），导致秒初触发的信号吃到了秒末的未来报价。
+3. **尾盘结算规则判反输赢**：BTC 5 分钟合约自 2026 年 8 月 14 日起改按 Chainlink 60 秒 TWAP 均价结算；尾盘窄幅波动时，按现货收盘价判定的输赢经常与官方结算相反（公开 863 场中占 8.00%）。
+4. **代币方向买反**：部分市场 `outcomes` 顺序相反，或升级到了 Protocol V2（改用 `positionIds` 字段），代码写死取下标 `0` 就会买到反方向。
+5. **忽略延迟后的真实挂单厚度**：只按历史成交价或 0 延迟理想挂单撮合，忽略了 200 毫秒下单延迟后卖盘已被抢空，或连续下单重复消耗同一档挂单量。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg">
+  <img alt="Polymarket 回测诊断：秒级时间桶偏移、毫秒延迟衰减曲线与 60 秒 TWAP 结算反转" src="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg" width="100%">
+</picture>
+
+## 使用门槛与兼容性
+
+- **独立轻量，不改原策略**：仅依赖 Python 3.11+ 标准库，本地离线运行。不需要修改原有的回测或机器人代码，只检查跑完导出的结果。
+- **数据不全也能查**：有多少列就检查多少项。只有一张基础成交表（无订单簿），即可排查手续费、时间、资产方向和结算问题；额外提供毫秒级订单簿（自录 WebSocket 日志或 Parquet 文件均可）时，再进一步核验延迟与挂单深度。缺失字段的检查项会自动跳过并注明原因，不会报错中断。
+- **直接兼容现成数据**：支持 CSV、JSONL、Parquet 文件及 Pandas、Polars、PyArrow、DuckDB 数据表；自动识别 38 个标准字段的常见列名（如 `size`、`fee`、`timestamp`）、普通浮点数与秒/毫秒/微秒/纳秒时间戳，表头不一致时支持 4 行 TOML 配置文件映射，不依赖任何特定数据源。
+
+## 快速上手
+
+### 10 秒看懂输入与输出
+
+下面用两笔真实的 BTC 5 分钟市场成交演示（无需订单簿文件，直接使用常见的 `fee`、`settlement_price` 列名和普通浮点数）：
+
+```python
+import polymarket_checks as pmc
+
+trades = [
+    # 真实市场 btc-updown-5m-1786665600（2026 年 8 月 14 日）：回测按当前接口 0.01 费率只扣了 0.0375 美元
+    {
+        "order_id": "aug14_1",
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-08-14T00:03:00Z",
+        "side": "BUY",
+        "shares": 20,
+        "price": 0.25,
+        "fee": 0.0375,
+    },
+    # 真实市场 btc-updown-5m-1797591600（2026 年 12 月 18 日）：收盘现价 44609.36 高于开盘锚点，回测判赢（UP）
+    {
+        "order_id": "dec18_2",
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-18T11:03:44.525Z",
+        "side": "BUY",
+        "shares": 200,
+        "price": 0.53,
+        "fee": 2.491,
+        "price_to_beat": 44581.97787573429,
+        "close_spot": 44609.3571891702,
+        "settlement_price": 44577.06682363082,
+        "claimed_winner": "UP",
+    },
+]
+
+report = pmc.check_trades(trades, requested_latency_ms=None)
+for r in report.results:
+    print(f"[{r.status:<4}] {r.code}: {r.summary}")
 ```
 
-## 真实市场排雷示例
+运行输出直接定位错误行与差额：
 
-`examples/sample_trades.csv` 收录了 6 笔真实 Polymarket BTC 5 分钟市场记录。每个 `market_id`、77 位资产 ID、时间戳、开盘锚点和官方结算价均来自公开 Gamma 市场或 2026 年 12 月 18 日 UTC 归档数据：
+```text
+[FAIL] HISTORICAL_FEE_MISMATCH: [aug14_1] Claimed fee $0.03750 disagrees with historical rule crypto-updown-short-pre-20261120 (rate=0.07 -> expected $0.26250, delta -0.22500 USDC / -85.7%).
+[PASS] FEE_OK: [dec18_2] Fee $2.49100 matches rule btc-updown-short-20261120 (rate=0.05).
+[FAIL] SPOT_VS_TWAP_SETTLEMENT_FLIP: [dec18_2] Claimed winner UP contradicts official 60s TWAP outcome DOWN (price_to_beat=44581.97787573429, settlement_price=44577.06682363082).
+```
 
-- 市场 `3555764`（`btc-updown-5m-1786665600`，2026 年 8 月 14 日）：Gamma 目前返回 `feeSchedule.rate = 0.01`，20 股成交价 0.25 算出的费用是 0.03750 美元。`/v2/activity` 实盘交割核验该期真实费率是 0.07，实际扣了 0.26250 美元，漏算 85.7%。
-- 市场 `7890247`（`btc-updown-5m-1797629400`，2026 年 12 月 18 日）：秒级快照桶 `ts_s = 1797629400` 存的是该秒结束时的盘口，交易所时间为 `1797629400999`。若在 21:30:00.050Z 按桶起点匹配这一行，等于偷看未来 949.0 毫秒。
-- 市场 `7878648`（`btc-updown-5m-1797591600`，2026 年 12 月 18 日）：收盘现价停在 44,609.36，高于开盘锚点 44,581.98。官方 Chainlink 60 秒 TWAP 结算价是 44,577.07，最终判 `DOWN`。
-- 市场 `7890314`（`btc-updown-5m-1797629700`，2026 年 12 月 18 日）：V2 市场目标买入 `Down`，代码却硬取 `positionIds[0]`，买成了 `Up`。
-- 市场 `7890344`（`btc-updown-5m-1797630000`，2026 年 12 月 18 日）：决策时刻卖一价 0.46 挂有 104 股，180 毫秒内被扫空跳到了 0.52。
-- 市场 `7890247`（`btc-updown-5m-1797629400`，2026 年 12 月 18 日）：正常对照单，限价 0.57 买 100 股，205 毫秒后卖盘深度依然充足。
+如果数据已经在 DataFrame 里，直接传入即可，不用另存 CSV：
 
-不传任何盘口文件，直接执行 `polymarket-checks check examples/sample_trades.csv`，当场抓出前 4 类错误，退出码返回 `1`：
+```python
+import polars as pl
+import polymarket_checks as pmc
+
+# 77 位 Polymarket 资产 ID 超出 Polars i128 范围，读取 CSV 时按字符串保留
+df = pl.read_csv("examples/sample_trades.csv", infer_schema=False)
+report = pmc.check_trades(df, requested_latency_ms=None)
+print(report.counts)
+# {'PASS': 14, 'FAIL': 4, 'WARN': 0, 'UNKNOWN': 0, 'SKIPPED': 0}
+```
+
+### 安装与命令行
+
+```bash
+# 通过 uvx 免安装直接运行
+uvx polymarket-checks check my_trades.csv
+uvx polymarket-checks demo                 # 查看已记录实证并现场自检 50 条回归向量
+
+# 或通过 pip 安装（读取 Parquet 订单簿时加 [parquet]）
+pip install polymarket-checks
+pip install 'polymarket-checks[parquet]'
+```
+
+## 完整排查示例
+
+`examples/sample_trades.csv` 收录了 6 笔真实的 Polymarket BTC 5 分钟市场记录（均对应公开 Gamma 市场或 2026 年 12 月 18 日 UTC 归档分区）：
+
+| 记录 ID | 市场 slug | 日期 | 排查场景 |
+|---|---|---|---|
+| `mkt3555764_aug14_fee` | `btc-updown-5m-1786665600` | 2026 年 8 月 14 日 | Gamma 返回 `rate = 0.01`，实盘交割为 `0.07` |
+| `mkt7890247_1s_bucket` | `btc-updown-5m-1797629400` | 2026 年 12 月 18 日 | 秒桶起点 `ts_s = 1797629400` 存的是秒末 `1797629400999` 盘口 |
+| `mkt7878648_twap_flip` | `btc-updown-5m-1797591600` | 2026 年 12 月 18 日 | 收盘现价 44,609.36 高于锚点，60 秒 TWAP 44,577.07 判 `DOWN` |
+| `mkt7890314_index0_bug` | `btc-updown-5m-1797629700` | 2026 年 12 月 18 日 | V2 市场目标买 `Down`，代码错取 `positionIds[0]` |
+| `mkt7890344_l2_swept` | `btc-updown-5m-1797630000` | 2026 年 12 月 18 日 | 决策时刻 0.46 挂单 104 股，180 毫秒内升至 0.52 |
+| `mkt7890247_clean_pass` | `btc-updown-5m-1797629400` | 2026 年 12 月 18 日 | 限价 0.57 买入 100 股，205 毫秒后深度仍充足 |
+
+只传成交表执行核验（退出码返回 `1`）：
+
+```bash
+polymarket-checks check examples/sample_trades.csv
+```
+
+核验汇总与查出的 4 条错误：
+
+```text
+Polymarket Backtest Verification Report · rows=6 · PASS=14 FAIL=4 WARN=0 UNKNOWN=1 SKIPPED=0
+Check coverage:
+  input_validity  6/6  PASS   
+  fees            6/6  FAIL   
+  identity        4/6  FAIL   
+  clocks          4/6  FAIL   
+  settlement      4/6  FAIL   
+  l2_execution    0/6  UNKNOWN  (Supply --book-events (.json, .jsonl, or canonical book_deltas.parquet))
+```
+
+<details>
+<summary>展开查看完整 25 行原样终端输出</summary>
 
 ```text
 Polymarket Backtest Verification Report · rows=6 · PASS=14 FAIL=4 WARN=0 UNKNOWN=1 SKIPPED=0
@@ -62,7 +174,9 @@ Check coverage:
 [UNKNOWN] MISSING_MILLISECOND_L2_BOOK: Execution feasibility at +205ms cannot be verified from trade rows or 1s snapshots alone; supply millisecond L2 events (--book-events).
 ```
 
-再叠加上你自录的 WebSocket JSONL 盘口或 `book_deltas.parquet`，就会按真实到达时间回放盘口深度与自耗尽：
+</details>
+
+再加上毫秒级订单簿（支持自录 JSON/JSONL 日志或 Parquet 文件），工具会按 `decision_ts_ns + 205ms` 真实到达时刻核验挂单深度：
 
 ```bash
 uvx --from 'polymarket-checks[parquet]' polymarket-checks check examples/sample_trades.csv \
@@ -71,51 +185,27 @@ uvx --from 'polymarket-checks[parquet]' polymarket-checks check examples/sample_
   --order-type FOK
 ```
 
-接入 2026 年 12 月 18 日真实 L2 增量后，`l2_execution` 从 `UNKNOWN` 变为 `6/6 FAIL`。缺 `token_id` 或亚秒时间精度的 4 行诚实保留 `UNKNOWN`，具备完整时间的 2 行给出明确结论：
+其中 4 条缺少 `token_id` 或亚秒时间的记录诚实保持 `UNKNOWN`，具备完整时间的 2 条订单返回明确结论：
 
 ```text
 [PASS   ] BOOK_EXECUTION_OK: [mkt7890247_clean_pass] Order mkt7890247_clean_pass FILLED: filled 100/100 shares (fee=$1.23200).
 [FAIL   ] UNFILLABLE_AT_ARRIVAL_DEPTH: [mkt7890344_l2_swept] Claimed 100 sh at limit 0.46, but only 0 sh available at +205ms (UNFILLED_FOK).
 ```
 
-在 Python 里可以直接传 Pandas、Polars、PyArrow 或 DuckDB 对象，不用落盘转成中间 CSV：
+## 渐进核验与退出码
 
-```python
-import polars as pl
-import polymarket_checks as pmc
+表格不必凑齐所有列，手头有多少字段就自动打开对应检查项：
 
-# 77 位 Polymarket 资产 ID 超出 Polars i128 范围，按字符串读取
-df = pl.read_csv("examples/sample_trades.csv", infer_schema=False)
-report = pmc.check_trades(df, requested_latency_ms=None)
-print(report.counts)
-# {'PASS': 14, 'FAIL': 4, 'WARN': 0, 'UNKNOWN': 0, 'SKIPPED': 0}
-```
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg">
-  <img alt="Polymarket 回测核验：秒级时间桶偏移、线性毫秒延迟衰减曲线与 60 秒 TWAP 结算反转" src="https://raw.githubusercontent.com/millibook/polymarket-checks/main/assets/hero-light.svg" width="100%">
-</picture>
-
-## 自有数据兼容与渐进核验
-
-表格不需要凑齐全部字段。手头有多少列，就自动打开对应的检查项：
-
-| 现有字段 | 自动开启的检查 | 其余分组状态 |
+| 手头已有列或参数 | 自动开启的检查 | 其余分组状态 |
 |---|---|---|
-| 最简成交表（`trade_time`、`side`、`shares`、`price`） | 输入合法性：负股数、越界价格、非法方向、重复 `trade_id`、坏时间戳 | 其余标记 `SKIPPED` |
-| 增加 `claimed_fee`、`asset`、`period` | 历史真实费率核对、`/fee-rate` 1000 标志误用、Maker 误扣费 | 其余标记 `SKIPPED` |
-| 增加 `outcomes`、`target_outcome`、`clobTokenIds` 或 `positionIds` | V1/V2 结果与资产 ID 对齐、重复或缺失 ID 拦截 | 其余标记 `SKIPPED` |
-| 增加 `decision_ts_ns`、`recv_ts_ns`、`exchange_ts_ms` | 六时钟因果校验、秒级桶起点偷看、未来到达泄漏 | 其余标记 `SKIPPED` |
-| 增加 `price_to_beat`、`official_settlement_price`、`claimed_winner` | Chainlink 现价、30 秒与 60 秒 TWAP 切换及反转检测 | 缺锚点返回 `UNKNOWN` |
-| 传入 `--book-events`（JSON、JSONL 或 Parquet） | 按到达时间回放 L2 深度、自耗尽、最小价位与断号保护 | 无 `epoch`/`seq` 的自录盘口有 `recv_ts_ns` 或 `timestamp_ns` 也能跑 |
+| 最简成交列：`trade_time`、`side`、`shares`、`price` | 输入合法性（负股数、越界价格、非法方向、重复 `trade_id`、坏时间） | `SKIPPED` |
+| 增加 `claimed_fee`（或 `fee`）、`asset`、`period` | 历史费率核对、`/fee-rate` 1000 误用、Maker 费率检查 | 其余 `SKIPPED` |
+| 增加 `outcomes`、`target_outcome`、`clobTokenIds` / `positionIds` | V1/V2 结果与资产 ID 对齐检查 | 其余 `SKIPPED` |
+| 增加 `decision_ts_ns`、`recv_ts_ns`、`exchange_ts_ms` | 六时钟因果校验、秒级桶标签偷看检测 | 其余 `SKIPPED` |
+| 增加 `price_to_beat`、`official_settlement_price`、`claimed_winner` | Chainlink 现价、30 秒与 60 秒 TWAP 切换及反转检测 | 缺锚点返 `UNKNOWN` |
+| 传入 `--book-events` | 延迟到达深度、自耗尽、最小价位与断号恢复 | 无 `epoch`/`seq` 的自录盘口带接收时间也可跑 |
 
-几处贴合真实工程习惯的细节：
-
-- **多格式直入**：支持 CSV、JSONL、NDJSON、JSON 数组、标准输入管道 `check -` 和 Parquet（可选 `polymarket-checks[parquet]`）。内存里支持 `list[dict]`、Pandas、Polars、PyArrow 和 DuckDB 对象直传。
-- **免改表头**：内置 38 个标准字段和常用别名，`size`、`fee`、`timestamp`、`coin`、`timeframe` 都能自动认出。表头格式特殊时，写 4 行 TOML 文件传给 `--map columns.toml` 即可。
-- **类型安全转换**：读表时把普通浮点数自动转成精确的 `Decimal`，设 `allow_float=False` 可关闭。时间列自动识别 ISO-8601 和秒、毫秒、微秒、纳秒时间戳。传单场 `explicit_rate` 和 `fee_exponent` 会覆盖内置静态费率账本。
-- **缺列不假绿**：精简 CSV 缺少手续费、身份、时钟和结算列时，程序如实打印哪些没跑，并返回退出码 `2`。接 CI 时加 `--strict` 或 `--require fees,clocks` 可把漏检直接拦下。
+输入一份只含基础列、缺少核验字段的 2 行精简 CSV 时，工具明确列出跳过的检查项并提示补充哪些列，同时返回退出码 `2`，防止接入 CI 后静默假绿：
 
 ```text
 Polymarket Backtest Verification Report · rows=2 · PASS=0 FAIL=0 WARN=0 UNKNOWN=1 SKIPPED=0
@@ -132,26 +222,29 @@ Check coverage:
 No trading assumptions were verified. Add claimed_fee/asset/period, decision_ts_ns/recv_ts_ns, or pass --map columns.toml (exit 2 prevents silent CI green).
 ```
 
-退出码约定：`0` 表示无失败且至少完成一项交易假设核验，`1` 表示发现冲突或未满足 `--strict`/`--require`，`2` 表示零交易假设核验。
+- 退出码 `0`：无失败且至少完成 1 项交易规则核验。
+- 退出码 `1`：检出错误，或未满足 `--strict`、`--require fees,clocks` 要求。
+- 退出码 `2`：无失败，但没有任何交易规则完成核验。
+- 支持 `--map columns.toml` 映射自定义列名，`--json` 输出机器可读报告，`--latency-ms -1` 跳过订单簿检查。完整字段别名见 [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md)。
 
-## 模块与独立函数
+## 模块清单、Agent 规则包与测试向量
 
-命令行和 Python 调用共用同一套函数。完整签名见 [docs/api.md](https://github.com/millibook/polymarket-checks/blob/main/docs/api.md)，全部字段别名见 [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md)。
+所有 CLI 检查均调用同名 Python 函数，完整接口说明见 [docs/api.md](https://github.com/millibook/polymarket-checks/blob/main/docs/api.md)：
 
-| 方向 | 检查内容 | Python 入口 | 模块 |
+| 模块 | 职责 | 常用入口 | 文件 |
 |---|---|---|---|
 | 批量核验 | 一次性跑完输入合法性与下列全部规则 | `check_trades()` | `checks.py` |
 | 历史手续费 | Gamma 回填偏差、`/fee-rate` 1000 误用、Maker 误扣费、11 月 20 日后 BTC 与非 BTC 分档 | `check_fee()`、`calc_taker_fee()`、`resolve_fee_parameters()` | `fees.py` |
 | V1/V2 资产配对 | `outcomes` 反转、硬取下标 0、重复 ID、V2 缺 `positionIds`、keyset 默认过滤 | `resolve_outcome_asset()`、`check_keyset_query()` | `identity.py` |
-| 结算规则 | Chainlink 现价、30 秒与 60 秒 TWAP 边界、缺锚点返回 `UNKNOWN`、结果反转 | `check_settlement()` | `settlement.py` |
-| 六时钟因果 | 秒级时间桶冒充接收时刻、`available_ts_ns` 早于接收时刻、单位错配、提前读结算标签 | `check_clock_causality()`、`parse_timestamp_ns()` | `clocks.py` |
-| 按时间推进 L2 | 原生 `(epoch, seq)` 依赖与 `recv_ts_ns` 可见性解耦、迟到快照不回滚、自耗尽、最小价位与断号恢复 | `OrderBookVerifier`、`check_book_scenario()` | `book.py` |
+| 结算规则 | Chainlink 现价、30 秒与 60 秒 TWAP 切换边界、缺锚点返 `UNKNOWN`、结果反转 | `check_settlement()` | `settlement.py` |
+| 六时钟因果 | 秒桶标签冒充接收时间、`available_ts_ns < recv_ts_ns`、时间戳单位错配、提前读结算标签 | `check_clock_causality()`、`parse_timestamp_ns()` | `clocks.py` |
+| L2 订单簿回放 | 原生 `(epoch, seq)` 依赖与 `recv_ts_ns` 可见性解耦、迟到快照隔离、自耗尽与断号恢复 | `OrderBookVerifier`、`check_book_scenario()` | `book.py` |
 
-独立运行示例见 `examples/check_my_data.py` 与 `examples/execution_cost_matrix.py`。
+更多可运行示例见 `examples/check_my_data.py` 与 `examples/execution_cost_matrix.py`。
 
-## Agent 规则包与跨语言向量
+`cases/` 目录提供 50 条语言无关的 JSON 测试向量（64 位纳秒值全部存为十进制字符串，避免 JS/TS `JSON.parse` 丢失精度），执行 `uvx polymarket-checks selftest --json` 即可复跑。
 
-规则包正文不到 500 Token，随附三份参考文档，按需复制到对应目录：
+`skills/polymarket-checks` 提供正文不到 500 Token 的编程 Agent 规则包与 3 份参考文档：
 
 ```bash
 # Claude Code
@@ -164,31 +257,23 @@ mkdir -p ~/.codex/skills && cp -r skills/polymarket-checks ~/.codex/skills/
 mkdir -p .cursor/skills && cp -r skills/polymarket-checks .cursor/skills/
 ```
 
-`cases/` 里的 50 条 JSON 向量把全部 64 位纳秒值存成十进制字符串，方便 TypeScript、JavaScript、Go、Rust 和 Python 实现对齐，不丢精度：
+## 可选公开测试样本、能力边界与协议
 
-```bash
-uvx polymarket-checks selftest --json
-```
+核验自有回测数据不需要下载任何外部数据集。如果本地尚未录制过历史毫秒级订单簿，可以使用下面两份免费公开样本跑通 L2 回放测试：
 
-## 研究覆盖与能力边界
+- [polymarket-l2-starter](https://github.com/millibook/polymarket-l2-starter)：2026 年 12 月 18 日 UTC 单日 93 MiB Parquet 样本及复现脚本（MIT 代码）。
+- [Hugging Face 3 天 BTC 5m 基准集](https://huggingface.co/datasets/millibook/polymarket-btc-5m-l2-3d)：2026 年 12 月 21 至 23 日 UTC 共 864 场、5.87 亿条 `book_deltas`（CC BY 4.0）。
+
+实证覆盖范围与当前版本边界如下（复算步骤见 [docs/evidence.md](https://github.com/millibook/polymarket-checks/blob/main/docs/evidence.md)，完整边界见 [docs/limitations.md](https://github.com/millibook/polymarket-checks/blob/main/docs/limitations.md)）：
 
 | 维度 | 公开样本现状 | 状态 |
 |---|---|---|
-| BTC 5m 尾盘 TWAP 分歧 | HF 三天 69/863，占 8.00%；12 月 18 日 23/287，占 8.01% | 已复算，合计 4 天 |
+| BTC 5m 尾盘 TWAP 分歧 | HF 三天 69/863（8.00%）；12 月 18 日 23/287（8.01%） | 已复算，合计 4 天 |
 | 秒级快照时间桶偏移 | HF 518,400 行与 12 月 18 日 172,800 行中位均为 +998 毫秒 | 已核对，桶结束仅为下界 |
 | 毫秒 L2 延迟衰减 | 3 场 21 个配对信号，205 毫秒下 500 美元吃单 +10 秒中间价变化 -0.86 美分/股 | 小样本演示 |
-| 跨月规则与参数稳定性 | 需要跨多月、跨行情连续数据验证 | 3 天样本无法覆盖 |
+| 跨月规则与参数稳定性 | 需要跨多月、跨行情连续历史数据验证 | 3 天样本无法覆盖 |
 | 被动 Maker 排队成交率 | `is_maker=true` 时返回 `UNKNOWN` | v0.1 暂不支持 |
 
-复算参数见 [docs/evidence.md](https://github.com/millibook/polymarket-checks/blob/main/docs/evidence.md)，明确边界见 [docs/limitations.md](https://github.com/millibook/polymarket-checks/blob/main/docs/limitations.md)。
+项目由 [Millibook](https://millibook.com) 维护。跨多月历史数据归档说明与各表起点见 [millibook.com/pricing](https://millibook.com/pricing) 和 [millibook.com/quality](https://millibook.com/quality)。
 
-## 可选公开基准与协议
-
-核验自有回测不需要下载任何外部数据。若本地还没录过历史毫秒级订单簿，可以拿下面两份免费公开样本跑通回放：
-
-- [polymarket-l2-starter](https://github.com/millibook/polymarket-l2-starter)：2026 年 12 月 18 日 UTC 单日 93 MiB 样本与复现脚本，代码采用 MIT 协议。
-- [Hugging Face 3 天 BTC 5m 基准集](https://huggingface.co/datasets/millibook/polymarket-btc-5m-l2-3d)：2026 年 12 月 21 至 23 日 UTC 共 864 场、5.87 亿条 `book_deltas`，CC BY 4.0。
-
-由 [Millibook](https://millibook.com) 维护。核心核验全程离线运行，无遥测、免注册、免密钥。需要超出免费样本的多月历史归档，可查看 [millibook.com/pricing](https://millibook.com/pricing) 和各表真实起点 [millibook.com/quality](https://millibook.com/quality)。
-
-发现规则变更或程序问题，欢迎提交 [GitHub Issue](https://github.com/millibook/polymarket-checks/issues)。代码、文档和测试向量采用 [MIT 协议](https://github.com/millibook/polymarket-checks/blob/main/LICENSE)。
+发现 Bug 或 Polymarket 上游规则变更，欢迎提交 [GitHub Issue](https://github.com/millibook/polymarket-checks/issues)。代码、文档与测试向量采用 [MIT 协议](https://github.com/millibook/polymarket-checks/blob/main/LICENSE)。
