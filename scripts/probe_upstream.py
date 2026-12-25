@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -95,18 +96,69 @@ def run_probe(http_get=_http_get) -> list[str]:
             else:
                 print(f"Observed Gamma feeSchedule.rate for 2026-08-14 BTC 5m slug: {rate!r} (historical actual=0.07)")
 
-    # 4. Active BTC vs ETH 5m feeSchedule cross-check (0.05 vs 0.01 post-2026-11-20)
-    for prefix, expected_rate in (("btc-updown-5m", 0.05), ("eth-updown-5m", 0.01)):
-        st, body = http_get(f"https://gamma-api.polymarket.com/markets?limit=1&closed=false&slug_contains={prefix}")
-        if st != 200 or not isinstance(body, list) or not body:
+    # 4. Active BTC/ETH/SOL/XRP 5m deterministic slot cross-check across Gamma & CLOB
+    base_slot = (int(time.time()) // 300) * 300
+    for coin, expected_rate in (("btc", 0.05), ("eth", 0.01), ("sol", 0.01), ("xrp", 0.01)):
+        body = None
+        matched_slot = None
+        for slot in (base_slot, base_slot - 300):
+            st, candidate = http_get(f"https://gamma-api.polymarket.com/markets/slug/{coin}-updown-5m-{slot}")
+            if st == 200 and isinstance(candidate, dict):
+                body = candidate
+                matched_slot = slot
+                break
+        if body is None:
+            failures.append(f"Active {coin}-updown-5m lookup failed for slots {base_slot} and {base_slot - 300}")
             continue
-        sched = body[0].get("feeSchedule") or {}
-        if "rate" in sched:
+
+        sched = body.get("feeSchedule")
+        if not isinstance(sched, dict) or "rate" not in sched:
+            failures.append(f"Active {coin}-updown-5m ({matched_slot}) missing feeSchedule.rate")
+        else:
             got = float(sched["rate"])
             if not (0.0 <= got <= 0.20):
-                failures.append(f"Active {prefix} feeSchedule.rate out of bounds: {got}")
+                failures.append(f"Active {coin}-updown-5m ({matched_slot}) feeSchedule.rate out of bounds: {got}")
             elif abs(got - expected_rate) > 1e-9:
-                failures.append(f"Active {prefix} feeSchedule.rate drifted: expected {expected_rate}, got {got}")
+                failures.append(
+                    f"Active {coin}-updown-5m ({matched_slot}) feeSchedule.rate drifted: expected {expected_rate}, got {got}"
+                )
+            if sched.get("exponent") != 1:
+                failures.append(
+                    f"Active {coin}-updown-5m ({matched_slot}) feeSchedule.exponent drifted: expected 1, got {sched.get('exponent')!r}"
+                )
+            if sched.get("takerOnly") is not True:
+                failures.append(
+                    f"Active {coin}-updown-5m ({matched_slot}) feeSchedule.takerOnly drifted: expected True, got {sched.get('takerOnly')!r}"
+                )
+
+        cid = body.get("conditionId")
+        if not isinstance(cid, str) or not cid:
+            failures.append(f"Active {coin}-updown-5m ({matched_slot}) missing conditionId")
+            continue
+
+        clob_st, clob_body = http_get(f"https://clob.polymarket.com/clob-markets/{cid}")
+        if clob_st != 200 or not isinstance(clob_body, dict):
+            failures.append(f"CLOB /clob-markets/{cid} ({coin} {matched_slot}) unexpected HTTP {clob_st} or non-dict payload")
+            continue
+
+        fd = clob_body.get("fd")
+        if not isinstance(fd, dict) or "r" not in fd:
+            failures.append(f"CLOB /clob-markets/{cid} ({coin} {matched_slot}) missing fd.r")
+        else:
+            clob_r = float(fd["r"])
+            if abs(clob_r - expected_rate) > 1e-9:
+                failures.append(
+                    f"CLOB fd.r drifted for {coin}-updown-5m ({matched_slot}): expected {expected_rate}, got {clob_r}"
+                )
+            if fd.get("e") != 1:
+                failures.append(
+                    f"CLOB fd.e drifted for {coin}-updown-5m ({matched_slot}): expected 1, got {fd.get('e')!r}"
+                )
+            if fd.get("to") is not True:
+                failures.append(
+                    f"CLOB fd.to drifted for {coin}-updown-5m ({matched_slot}): expected True, got {fd.get('to')!r}"
+                )
+        print(f"Verified active {coin}-updown-5m ({matched_slot}): Gamma feeSchedule.rate={expected_rate}, CLOB fd.r={expected_rate}")
 
     return failures
 

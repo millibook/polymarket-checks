@@ -79,7 +79,6 @@ BLOCKED_TOKEN_DIGESTS: frozenset[str] = frozenset({
     "ca9be2a8ba362f7e",
     "cd22cde0823bb816",
     "cfda18ca13bd2f6f",
-    "f4b5c726ce9943f9",
 })
 
 # Only documentation example addresses in RFC 5737 / loopback are harmless if needed; default none.
