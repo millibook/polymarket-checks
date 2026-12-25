@@ -1,0 +1,152 @@
+{
+  "suite": "clocks",
+  "schema_version": "1.1.0",
+  "description": "Cross-language test vectors for the six-clock causality model. All 64-bit nanosecond values are serialized as decimal strings for safe JSON parsing across JavaScript/TypeScript, Go, Rust, and Python.",
+  "cases": [
+    {
+      "id": "clk-001-valid-observed-receipt",
+      "description": "Event received 18ms before decision clock with exchange_ts_ms <= recv_ts_ns passes.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "exchange_ts_ms": 1797552001100,
+        "recv_ts_ns": "1797552001112000000",
+        "decision_ts_ns": "1797552001130000000"
+      },
+      "expected": {
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "clk-002-1s-bucket-label-disguised-as-receipt",
+      "description": "1s snapshot where recv_ts_ns == ts_s*1e9 while exchange_ts_ms is ts_s*1000 + 998ms leaks 994ms of future book state into a decision at ts_s + 4ms.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "bucket_start_ns": "1797552001000000000",
+        "bucket_width_ns": "1000000000",
+        "exchange_ts_ms": 1797552001998,
+        "recv_ts_ns": "1797552001000000000",
+        "decision_ts_ns": "1797552001004000000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "BUCKET_LABEL_LOOKAHEAD"
+      }
+    },
+    {
+      "id": "clk-003-cex-1s-bar-joined-on-bar-open",
+      "description": "Joining a 1s CEX bar [ts_s, ts_s+1s) onto a decision at ts_s + 50ms leaks 950ms of future spot return.",
+      "input": {
+        "clock_source": "BUCKET_LABEL",
+        "bucket_start_ns": "1797552010000000000",
+        "bucket_width_ns": "1000000000",
+        "decision_ts_ns": "1797552010050000000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "UNCLOSED_BUCKET_LOOKAHEAD"
+      }
+    },
+    {
+      "id": "clk-004-direct-future-receipt",
+      "description": "Row with physical recv_ts_ns after decision_ts_ns fails strict causality.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "exchange_ts_ms": 1797552005000,
+        "recv_ts_ns": "1797552005090000000",
+        "decision_ts_ns": "1797552005020000000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "FUTURE_RECEIPT_LEAK"
+      }
+    },
+    {
+      "id": "clk-005-premature-resolution-label",
+      "description": "Reading settlement_outcome after close_ts_ms but before resolved_ts_ms leaks unconfirmed outcome.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "exchange_ts_ms": 1797552300000,
+        "recv_ts_ns": "1797552300005000000",
+        "decision_ts_ns": "1797552310000000000",
+        "close_ts_ms": 1797552300000,
+        "resolved_ts_ms": 1797552601000,
+        "uses_settlement_label": true
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "PREMATURE_RESOLUTION_LABEL"
+      }
+    },
+    {
+      "id": "clk-006-post-resolution-gamma-outcome-prices",
+      "description": "Using Gamma outcomePrices ['1', '0'] fetched after resolution as an in-play feature fails.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "decision_ts_ns": "1797552150000000000",
+        "close_ts_ms": 1797552300000,
+        "is_post_resolution_snapshot": true
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "POST_RESOLUTION_SNAPSHOT_LEAK"
+      }
+    },
+    {
+      "id": "clk-007-subsecond-latency-on-1s-bucket",
+      "description": "Requesting +205ms execution verification from 1s bucket snapshots returns UNKNOWN due to insufficient clock precision.",
+      "input": {
+        "clock_source": "BUCKET_LABEL",
+        "bucket_start_ns": "1797552000000000000",
+        "bucket_width_ns": "1000000000",
+        "decision_ts_ns": "1797552001050000000",
+        "requested_latency_ms": 205
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "code": "INSUFFICIENT_CLOCK_PRECISION"
+      }
+    },
+    {
+      "id": "clk-008-missing-receipt-clock",
+      "description": "Observation with exchange_ts_ms only and no recv_ts_ns or conservative bound returns UNKNOWN.",
+      "input": {
+        "clock_source": "UNKNOWN",
+        "exchange_ts_ms": 1797552001000,
+        "recv_ts_ns": null,
+        "decision_ts_ns": "1797552001200000000"
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "code": "MISSING_AVAILABLE_CLOCK"
+      }
+    },
+    {
+      "id": "clk-009-available-precedes-receipt-rejected",
+      "description": "Explicit available_ts_ns earlier than physical recv_ts_ns fails closed rather than masking a late receipt.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "exchange_ts_ms": 1797552005000,
+        "recv_ts_ns": "1797552005200000000",
+        "available_ts_ns": "1797552005010000000",
+        "decision_ts_ns": "1797552005050000000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "AVAILABLE_PRECEDES_RECEIPT"
+      }
+    },
+    {
+      "id": "clk-010-wrong-unit-seconds-rejected",
+      "description": "Passing epoch seconds into decision_ts_ns fails scale validation instead of falsely passing.",
+      "input": {
+        "clock_source": "OBSERVED",
+        "recv_ts_ns": "1797552001000000000",
+        "decision_ts_ns": "1797552002"
+      },
+      "expected": {
+        "status": "FAIL",
+        "code": "INVALID_CLOCK_UNIT_SCALE"
+      }
+    }
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "suite": "settlement",
+  "schema_version": "1.0.0",
+  "description": "Cross-language test vectors for Polymarket Chainlink Spot vs 30s TWAP vs 60s TWAP settlement transitions and flips.",
+  "cases": [
+    {
+      "id": "settle-001-btc5m-spot-era",
+      "description": "BTC 5m on 2026-08-06 settled on instant Chainlink spot (0s window).",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-08-06T20:00:00Z",
+        "price_to_beat": "98500.00",
+        "close_spot": "98510.00",
+        "claimed_formula": "chainlink_spot",
+        "claimed_window_seconds": 0,
+        "claimed_winner": "UP"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_formula": "chainlink_spot",
+        "expected_window_seconds": 0,
+        "expected_winner": "UP"
+      }
+    },
+    {
+      "id": "settle-002-btc5m-twap30-week",
+      "description": "BTC 5m between 2026-08-07 and 2026-08-13 settled on a 30-second TWAP; assuming 60s TWAP fails.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-08-10T12:00:00Z",
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 30,
+        "code": "WRONG_SETTLEMENT_WINDOW"
+      }
+    },
+    {
+      "id": "settle-003-btc15m-already-twap60-on-aug10",
+      "description": "While 5m used 30s TWAP on 2026-08-10, 15m and 4h markets already used 60s TWAP from 2026-08-07.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "15m",
+        "open_time": "2026-08-10T12:00:00Z",
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60
+      }
+    },
+    {
+      "id": "settle-004-btc5m-twap60-cutover-exact",
+      "description": "From 2026-08-14T00:00:00Z onward, BTC 5m resolves on 60s Chainlink TWAP.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-08-14T00:00:00Z",
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60
+      }
+    },
+    {
+      "id": "settle-005-spot-vs-twap60-flip",
+      "description": "Narrow-band close where close_spot >= price_to_beat predicts UP, but official 60s TWAP < price_to_beat resolves DOWN.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-12-18T14:25:00Z",
+        "price_to_beat": "104250.00",
+        "close_spot": "104262.00",
+        "official_settlement_price": "104241.50",
+        "claimed_formula": "chainlink_spot",
+        "claimed_window_seconds": 0,
+        "claimed_winner": "UP"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60,
+        "expected_winner": "DOWN",
+        "code": "SPOT_VS_TWAP_SETTLEMENT_FLIP"
+      }
+    },
+    {
+      "id": "settle-006-exact-tie-gte-up",
+      "description": "Under tie_rule=gte_up, exact equality official_settlement_price == price_to_beat resolves UP.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-12-18T16:00:00Z",
+        "price_to_beat": "103800.00",
+        "official_settlement_price": "103800.00",
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60,
+        "claimed_winner": "UP"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60,
+        "expected_winner": "UP"
+      }
+    },
+    {
+      "id": "settle-007-missing-native-twap-pre-sep09",
+      "description": "Between 2026-08-14 and 2026-09-09T13:46:47Z, when official settlement_price is absent and only spot is supplied, native TWAP settlement is UNKNOWN rather than fabricated.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-08-25T10:00:00Z",
+        "price_to_beat": "96000.00",
+        "close_spot": "96005.00",
+        "official_settlement_price": null,
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60,
+        "claimed_winner": "UP"
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60,
+        "expected_winner": null,
+        "code": "MISSING_OFFICIAL_TWAP_VALUE"
+      }
+    },
+    {
+      "id": "settle-008-missing-strike-unknown",
+      "description": "Claiming a winner without price_to_beat returns UNKNOWN rather than silently passing.",
+      "input": {
+        "domain": "crypto_updown",
+        "period": "5m",
+        "open_time": "2026-12-21T10:00:00Z",
+        "price_to_beat": null,
+        "official_settlement_price": "104500.00",
+        "claimed_formula": "chainlink_twap",
+        "claimed_window_seconds": 60,
+        "claimed_winner": "UP"
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "expected_formula": "chainlink_twap",
+        "expected_window_seconds": 60,
+        "expected_winner": null,
+        "code": "MISSING_SETTLEMENT_ANCHOR"
+      }
+    }
+  ]
+}

@@ -1,0 +1,300 @@
+{
+  "suite": "fees",
+  "schema_version": "1.0.0",
+  "description": "Cross-language test vectors for Polymarket historical and current trading fee calculation and verification.",
+  "cases": [
+    {
+      "id": "fee-001-btc5m-current-50c",
+      "description": "Official current BTC 5m taker fee peak at p=0.50 (100 shares -> $1.25000).",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-18T21:30:05Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "1.25000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.05",
+        "expected_fee": "1.25000"
+      }
+    },
+    {
+      "id": "fee-002-aug2026-retroactive-gamma-trap",
+      "description": "Today's Gamma API returns rate=0.01 ($0.25) on an August 2026 BTC 5m market where actual taker fills paid rate=0.07 ($1.75), understating fee cost by 85.7%.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-08-14T00:02:10Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "0.25000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.07",
+        "expected_fee": "1.75000",
+        "code": "HISTORICAL_FEE_MISMATCH"
+      }
+    },
+    {
+      "id": "fee-003-aug2026-verified-20sh-25c",
+      "description": "Verified 2026-08-14 BTC 5m taker fill: 20 shares @ $0.25 -> $0.26250 fee (total USDC 5.2625).",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-08-14T00:03:00Z",
+        "shares": "20",
+        "price": "0.25",
+        "is_maker": false,
+        "claimed_fee": "0.26250"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.07",
+        "expected_fee": "0.26250"
+      }
+    },
+    {
+      "id": "fee-004-nov20-just-before-cutover",
+      "description": "Trade 3 minutes before 2026-11-20T23:59:00Z cutover still pays 0.07, not 0.05.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-11-20T23:56:00Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "1.25000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.07",
+        "expected_fee": "1.75000",
+        "code": "HISTORICAL_FEE_MISMATCH"
+      }
+    },
+    {
+      "id": "fee-005-nov20-at-cutover",
+      "description": "Trade at 2026-11-21T00:00:10Z (post 23:59Z cutover) pays 0.05 ($1.25000).",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-11-21T00:00:10Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "1.25000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.05",
+        "expected_fee": "1.25000"
+      }
+    },
+    {
+      "id": "fee-006-symmetry-30c-vs-70c",
+      "description": "Quadratic fee symmetry: 100 shares @ $0.30 and @ $0.70 both pay $1.05000 at rate=0.05.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "15m",
+        "trade_time": "2026-12-10T12:00:00Z",
+        "shares": "100",
+        "price": "0.70",
+        "is_maker": false,
+        "claimed_fee": "1.05000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.05",
+        "expected_fee": "1.05000"
+      }
+    },
+    {
+      "id": "fee-007-crypto-other-001",
+      "description": "Non-5m/15m-BTC crypto market after Nov 20 uses rate=0.01 ($0.25000 for 100 sh @ $0.50).",
+      "input": {
+        "category": "crypto_other",
+        "asset": "ETH",
+        "period": "1h",
+        "trade_time": "2026-12-18T10:00:00Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "0.25000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.01",
+        "expected_fee": "0.25000"
+      }
+    },
+    {
+      "id": "fee-008-maker-always-zero",
+      "description": "Makers pay zero platform trading fee; charging taker fee to a maker fill fails.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-18T21:30:05Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": true,
+        "claimed_fee": "1.25000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.00",
+        "expected_fee": "0.00000",
+        "code": "MAKER_CHARGED_TAKER_FEE"
+      }
+    },
+    {
+      "id": "fee-009-geopolitics-fee-free",
+      "description": "Geopolitics markets are fee-free (rate=0.00).",
+      "input": {
+        "category": "geopolitics",
+        "asset": "EVENT",
+        "period": "event",
+        "trade_time": "2026-12-15T00:00:00Z",
+        "shares": "250",
+        "price": "0.40",
+        "is_maker": false,
+        "claimed_fee": "0.00000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.00",
+        "expected_fee": "0.00000"
+      }
+    },
+    {
+      "id": "fee-010-sub-00001-rounding-to-zero",
+      "description": "Fees below 0.000005 USDC round to 0.00000 under 5-decimal precision (0.04 sh @ $0.999, r=0.01 -> 0.0000003996 -> 0).",
+      "input": {
+        "category": "economics",
+        "asset": "FED",
+        "period": "event",
+        "trade_time": "2026-12-18T18:00:00Z",
+        "shares": "0.04",
+        "price": "0.999",
+        "is_maker": false,
+        "claimed_fee": "0.00000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.01",
+        "expected_fee": "0.00000"
+      }
+    },
+    {
+      "id": "fee-011-legacy-clob-1000-flag-misuse",
+      "description": "Passing CLOB /fee-rate base_fee=1000 directly as a rate or bps multiplier fails immediately.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-18T21:30:05Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "raw_clob_base_fee": 1000,
+        "claimed_fee": "5.00000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.05",
+        "expected_fee": "1.25000",
+        "code": "LEGACY_FEE_RATE_FLAG_MISUSE"
+      }
+    },
+    {
+      "id": "fee-012-sports-july10-cutover",
+      "description": "Sports taker fee was 0.03 before 2026-07-10T00:00:00Z and 0.05 after.",
+      "input": {
+        "category": "sports",
+        "asset": "SPORTS",
+        "period": "event",
+        "trade_time": "2026-07-05T18:00:00Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "1.25000"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.03",
+        "expected_fee": "0.75000",
+        "code": "HISTORICAL_FEE_MISMATCH"
+      }
+    },
+    {
+      "id": "fee-013-old-exponent2-025-formula-drift",
+      "description": "Outdated default crypto formula (0.25 * (p*(1-p))^2 = $0.78125) understates current BTC 5m fee ($1.25000) by 37.5%.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-12-20T12:00:00Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "0.78125"
+      },
+      "expected": {
+        "status": "FAIL",
+        "expected_rate": "0.05",
+        "expected_fee": "1.25000",
+        "code": "HISTORICAL_FEE_MISMATCH"
+      }
+    },
+    {
+      "id": "fee-014-pre-v2-era-unknown",
+      "description": "Trades prior to 2026-03-30 Fee Structure V2 without explicit historical evidence return UNKNOWN rather than guessing zero.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "BTC",
+        "period": "5m",
+        "trade_time": "2026-02-01T12:00:00Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "0.00000"
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "expected_rate": null,
+        "expected_fee": null,
+        "code": "UNMODELED_FEE_ERA"
+      }
+    },
+    {
+      "id": "fee-015-eth5m-post-nov20-001",
+      "description": "After 2026-11-20T23:59:00Z, non-BTC short-horizon crypto markets (e.g. ETH 5m) follow rate=0.01 ($0.25000 for 100 sh @ $0.50), while 0.05 applies to BTC 5m/15m only.",
+      "input": {
+        "category": "crypto_updown_short",
+        "asset": "ETH",
+        "period": "5m",
+        "trade_time": "2026-12-21T12:00:05Z",
+        "shares": "100",
+        "price": "0.50",
+        "is_maker": false,
+        "claimed_fee": "0.25000"
+      },
+      "expected": {
+        "status": "PASS",
+        "expected_rate": "0.01",
+        "expected_fee": "0.25000"
+      }
+    }
+  ]
+}

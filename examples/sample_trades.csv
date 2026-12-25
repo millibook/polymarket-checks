@@ -1,0 +1,6 @@
+order_id,category,asset,period,trade_time,side,shares,price,claimed_fee,decision_ts_ns,recv_ts_ns,exchange_ts_ms,version,outcomes,clob_token_ids,position_ids,target_outcome,token_id,price_to_beat,close_spot,official_settlement_price,claimed_winner
+ord_aug_gamma_fee,crypto_updown_short,BTC,5m,2026-08-14T00:02:10Z,BUY,100,0.50,0.25000,1786665730000000000,1786665729950000000,1786665729940,v1,"[""Up"",""Down""]","[""tok_up"",""tok_dn""]",,Up,tok_up,61200.00,61215.00,61212.40,UP
+ord_bucket_peek,crypto_updown_short,BTC,5m,2026-12-18T12:00:01Z,BUY,250,0.52,3.12000,1797595201004000000,1797595201000000000,1797595201998,,,,,,,104250.00,104260.00,104258.10,UP
+ord_twap_flip,crypto_updown_short,BTC,5m,2026-12-18T14:04:45Z,BUY,200,0.48,2.49600,1797602685000000000,1797602684915000000,1797602684910,,,,,,,104500.00,104501.80,104496.20,UP
+ord_inverted_token0,crypto_updown_short,BTC,15m,2026-12-20T09:10:00Z,BUY,100,0.60,1.20000,1797757800000000000,1797757799890000000,1797757799880,v2,"[""Down"",""Up""]",,"[""pos_down"",""pos_up""]",Up,pos_down,103900.00,103850.00,103855.00,DOWN
+ord_clean_pass,crypto_updown_short,BTC,5m,2026-12-18T18:10:00Z,BUY,100,0.50,1.25000,1797617400500000000,1797617399995000000,1797617399990,v2,"[""Down"",""Up""]",,"[""pos_down"",""pos_up""]",Up,pos_up,104800.00,104830.00,104826.50,UP

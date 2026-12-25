@@ -1,0 +1,223 @@
+# Versioned Polymarket historical rules ledger.
+# Append new intervals when upstream rules change; never overwrite prior regimes.
+# All monetary rates and thresholds are stored as exact decimal strings.
+
+schema_version = "1.1.0"
+venue = "polymarket"
+verified_on = "2026-12-25"
+
+[fee_precision]
+decimals = 5
+min_nonzero_usdc = "0.00001"
+rounding = "ROUND_HALF_UP"
+legacy_clob_fee_rate_flags = [0, 1000]
+note = "CLOB /fee-rate returns 1000 or 0 as a legacy boolean flag, never an executable fee rate."
+
+[[fee_rules]]
+id = "crypto-updown-short-pre-20261120"
+venue = "polymarket"
+category = "crypto_updown_short"
+aliases = ["crypto_updown", "crypto_5m", "crypto_15m"]
+assets = ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE"]
+periods = ["5m", "15m"]
+effective_from = "2026-03-30T00:00:00Z"
+effective_to = "2026-11-20T23:59:00Z"
+rate = "0.07"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "observed_fills_and_changelog"
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+notes = "Gamma API retroactively reports 0.01 or 0.05 on archived markets from this era; sampled Data API v2 activity residuals confirm 0.07 on verified Aug 14 fills."
+
+[[fee_rules]]
+id = "btc-updown-short-20261120"
+venue = "polymarket"
+category = "crypto_updown_short"
+aliases = ["crypto_updown", "crypto_5m", "crypto_15m"]
+assets = ["BTC"]
+periods = ["5m", "15m"]
+effective_from = "2026-11-20T23:59:00Z"
+rate = "0.05"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-25"
+
+[[fee_rules]]
+id = "non-btc-updown-short-20261120"
+venue = "polymarket"
+category = "crypto_updown_short"
+aliases = ["crypto_updown", "crypto_5m", "crypto_15m"]
+assets = ["ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE"]
+periods = ["5m", "15m"]
+effective_from = "2026-11-20T23:59:00Z"
+rate = "0.01"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-25"
+notes = "Official fee schedule applies 0.05 exclusively to BTC 5m/15m after Nov 20, 2026; non-BTC crypto markets use 0.01. Live per-market cross-check pending."
+
+[[fee_rules]]
+id = "crypto-other-20261120"
+venue = "polymarket"
+category = "crypto_other"
+assets = ["*"]
+periods = ["1h", "4h", "1d", "weekly", "monthly", "event"]
+effective_from = "2026-11-20T23:59:00Z"
+rate = "0.01"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-25"
+
+[[fee_rules]]
+id = "sports-pre-20260710"
+venue = "polymarket"
+category = "sports"
+assets = ["*"]
+periods = ["*"]
+effective_from = "2026-03-30T00:00:00Z"
+effective_to = "2026-07-10T00:00:00Z"
+rate = "0.03"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+
+[[fee_rules]]
+id = "sports-20260710"
+venue = "polymarket"
+category = "sports"
+assets = ["*"]
+periods = ["*"]
+effective_from = "2026-07-10T00:00:00Z"
+rate = "0.05"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-24"
+
+[[fee_rules]]
+id = "tier-005-categories-20261120"
+venue = "polymarket"
+category = "standard_005"
+aliases = ["finance", "tech", "politics_elections", "combos", "other"]
+assets = ["*"]
+periods = ["*"]
+effective_from = "2026-11-20T23:59:00Z"
+rate = "0.05"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-24"
+
+[[fee_rules]]
+id = "tier-001-categories-20261120"
+venue = "polymarket"
+category = "standard_001"
+aliases = ["economics", "culture", "weather", "mentions", "politics_other"]
+assets = ["*"]
+periods = ["*"]
+effective_from = "2026-11-20T23:59:00Z"
+rate = "0.01"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-24"
+
+[[fee_rules]]
+id = "geopolitics-fee-free"
+venue = "polymarket"
+category = "geopolitics"
+aliases = ["free"]
+assets = ["*"]
+periods = ["*"]
+effective_from = "2026-01-01T00:00:00Z"
+rate = "0.00"
+exponent = 1
+formula = "shares_p_one_minus_p"
+taker_only = true
+evidence_kind = "official_doc"
+source = "https://docs.polymarket.com/trading/fees"
+verified_on = "2026-12-24"
+
+[[settlement_rules]]
+id = "crypto-updown-chainlink-spot-pre-20260807"
+venue = "polymarket"
+domain = "crypto_updown"
+periods = ["5m", "15m", "4h"]
+effective_from = "2026-01-01T00:00:00Z"
+effective_to = "2026-08-07T00:00:00Z"
+formula = "chainlink_spot"
+window_seconds = 0
+tie_rule = "gte_up"
+native_twap_stream_available = false
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+
+[[settlement_rules]]
+id = "crypto-updown-5m-twap30-20260807"
+venue = "polymarket"
+domain = "crypto_updown"
+periods = ["5m"]
+effective_from = "2026-08-07T00:00:00Z"
+effective_to = "2026-08-14T00:00:00Z"
+formula = "chainlink_twap"
+window_seconds = 30
+tie_rule = "gte_up"
+native_twap_stream_available = false
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+
+[[settlement_rules]]
+id = "crypto-updown-15m-4h-twap60-20260807"
+venue = "polymarket"
+domain = "crypto_updown"
+periods = ["15m", "4h"]
+effective_from = "2026-08-07T00:00:00Z"
+formula = "chainlink_twap"
+window_seconds = 60
+tie_rule = "gte_up"
+native_twap_stream_from = "2026-09-09T13:46:47Z"
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+
+[[settlement_rules]]
+id = "crypto-updown-5m-twap60-20260814"
+venue = "polymarket"
+domain = "crypto_updown"
+periods = ["5m"]
+effective_from = "2026-08-14T00:00:00Z"
+formula = "chainlink_twap"
+window_seconds = 60
+tie_rule = "gte_up"
+native_twap_stream_from = "2026-09-09T13:46:47Z"
+source = "https://docs.polymarket.com/changelog/predictions"
+verified_on = "2026-12-24"
+
+[protocol_milestones]
+clob_v2_cutover = "2026-04-28T11:00:00Z"
+world_cup_quarter_cent_tick = "2026-07-02T00:00:00Z"
+native_twap60_public_stream_start = "2026-09-09T13:46:47Z"
+data_api_v1_retired = "2026-11-02T00:00:00Z"
+fee_v2_november_repricing = "2026-11-20T23:59:00Z"
+polybolt_chainlink_auth_required = "2026-11-30T13:48:00Z"
+protocol_v2_crypto_rollout = "2026-12-01T19:00:00Z"
+nex_native_book_sequence_start = "2026-12-14T00:00:00Z"

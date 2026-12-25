@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.1.0",
+  "title": "Polymarket Checks · Recorded Empirical Benchmark Summary",
+  "fee_case": {
+    "market_date": "2026-08-14 UTC",
+    "market_kind": "BTC 5m Up/Down",
+    "shares": "100",
+    "price": "0.50",
+    "current_gamma_rate": "0.01",
+    "historical_rate": "0.07",
+    "current_metadata_fee_usdc": "0.25000",
+    "historical_fee_usdc": "1.75000",
+    "understatement_pct": "85.7",
+    "verified_fills_sampled": 122
+  },
+  "clock_case": {
+    "sample_date": "2026-12-18 UTC",
+    "rows_checked": 172800,
+    "decision_clock": "12:00:01.004",
+    "matched_snapshot_exchange_clock": "12:00:01.998",
+    "median_lookahead_ms": 994,
+    "hf_3d_rows_checked": 518400,
+    "hf_3d_median_offset_ms": 998
+  },
+  "settlement_3d_case": {
+    "sample_window": "2026-12-21..23 UTC (HF public benchmark)",
+    "comparable_rounds": 863,
+    "total_rounds": 864,
+    "spot_vs_twap60_flips": 69,
+    "flip_pct": "8.00",
+    "narrow_5bps_flips": 64,
+    "narrow_5bps_rounds": 248,
+    "narrow_5bps_flip_pct": "25.81",
+    "bootstrap_ci_overall": ["6.26", "9.85"],
+    "bootstrap_ci_narrow": ["20.09", "32.03"]
+  },
+  "settlement_case": {
+    "sample_date": "2026-12-18 UTC",
+    "comparable_rounds": 287,
+    "total_rounds": 288,
+    "spot_vs_twap60_flips": 23,
+    "flip_pct": "8.01",
+    "narrow_5bps_flips": 20,
+    "narrow_5bps_rounds": 63,
+    "narrow_5bps_flip_pct": "31.7"
+  },
+  "execution_case": {
+    "sample_date": "2026-12-18 UTC",
+    "markets": 3,
+    "book_deltas": 2110904,
+    "trigger": "abs(bn_ret_1s) >= 1.5 bps, 3s cooldown",
+    "triggered_signals": 37,
+    "paired_comparable_signals": 21,
+    "notional_usd": 500,
+    "horizon_s": 10,
+    "last_trade_no_fee_cents": "+2.24",
+    "scenarios": [
+      {"latency_ms": 0, "l1_net_cents": "+1.15", "walk_500_net_cents": "-0.12"},
+      {"latency_ms": 100, "l1_net_cents": "+0.71", "walk_500_net_cents": "-0.64"},
+      {"latency_ms": 205, "l1_net_cents": "+0.45", "walk_500_net_cents": "-0.86"},
+      {"latency_ms": 500, "l1_net_cents": "-0.63", "walk_500_net_cents": "-1.36"},
+      {"latency_ms": 1000, "l1_net_cents": "-1.19", "walk_500_net_cents": "-1.65"}
+    ]
+  }
+}

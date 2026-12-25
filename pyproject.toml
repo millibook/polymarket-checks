@@ -1,0 +1,73 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "polymarket-checks"
+version = "0.1.1"
+description = "Offline correctness checks and cross-language test vectors for Polymarket backtests: historical fees, V1/V2 identity, TWAP settlement, clock causality, and chronological L2 depth replay."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Millibook" }]
+keywords = [
+    "polymarket",
+    "prediction-markets",
+    "backtesting",
+    "microstructure",
+    "orderbook",
+    "quant",
+    "chainlink-twap",
+    "agent-skills",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+parquet = ["duckdb>=1.0.0"]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+polymarket-checks = "polymarket_checks.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/millibook/polymarket-checks"
+Repository = "https://github.com/millibook/polymarket-checks"
+Issues = "https://github.com/millibook/polymarket-checks/issues"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/cases",
+    "/skills",
+    "/docs",
+    "/examples",
+    "/assets",
+    "/README.md",
+    "/README.zh-CN.md",
+    "/LICENSE",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/polymarket_checks"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"cases" = "polymarket_checks/_bundled_cases"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

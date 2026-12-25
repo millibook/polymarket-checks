@@ -1,0 +1,137 @@
+{
+  "suite": "identity",
+  "schema_version": "1.0.0",
+  "description": "Cross-language test vectors for Polymarket Protocol V1 (clobTokenIds) vs V2 (positionIds) asset mapping and outcome pairing.",
+  "cases": [
+    {
+      "id": "id-001-v1-standard-json-string",
+      "description": "Protocol V1 market with JSON-encoded clobTokenIds and ['Up', 'Down'] outcomes.",
+      "input": {
+        "version": "v1",
+        "outcomes": "[\"Up\", \"Down\"]",
+        "clobTokenIds": "[\"10001\", \"10002\"]",
+        "positionIds": null,
+        "target_outcome": "Up",
+        "claimed_asset_id": "10001"
+      },
+      "expected": {
+        "status": "PASS",
+        "resolved_asset_id": "10001"
+      }
+    },
+    {
+      "id": "id-002-reversed-outcomes-index0-trap",
+      "description": "Blindly picking index 0 as 'Yes'/'Up' fails when Gamma outcomes are ordered ['Down', 'Up'].",
+      "input": {
+        "version": "v1",
+        "outcomes": ["Down", "Up"],
+        "clobTokenIds": ["20001", "20002"],
+        "positionIds": null,
+        "target_outcome": "Up",
+        "claimed_asset_id": "20001"
+      },
+      "expected": {
+        "status": "FAIL",
+        "resolved_asset_id": "20002",
+        "code": "OUTCOME_TOKEN_INVERTED"
+      }
+    },
+    {
+      "id": "id-003-protocol-v2-position-ids",
+      "description": "Protocol V2 market (Dec 2026+) selects asset ID from positionIds list aligned to outcomes.",
+      "input": {
+        "version": "v2",
+        "outcomes": ["Up", "Down"],
+        "clobTokenIds": null,
+        "positionIds": ["52001", "52002"],
+        "target_outcome": "Down",
+        "claimed_asset_id": "52002"
+      },
+      "expected": {
+        "status": "PASS",
+        "resolved_asset_id": "52002"
+      }
+    },
+    {
+      "id": "id-004-v2-dual-fields-consistent",
+      "description": "Protocol V2 market exposing both JSON-string clobTokenIds and native array positionIds passes when identical.",
+      "input": {
+        "version": "v2",
+        "outcomes": "[\"Yes\", \"No\"]",
+        "clobTokenIds": "[\"8801\", \"8802\"]",
+        "positionIds": ["8801", "8802"],
+        "target_outcome": "No",
+        "claimed_asset_id": "8802"
+      },
+      "expected": {
+        "status": "PASS",
+        "resolved_asset_id": "8802"
+      }
+    },
+    {
+      "id": "id-005-v2-conflicting-token-and-position-ids",
+      "description": "Conflicting clobTokenIds vs positionIds on a V2 market fails closed.",
+      "input": {
+        "version": "v2",
+        "outcomes": ["Yes", "No"],
+        "clobTokenIds": ["8801", "8802"],
+        "positionIds": ["9901", "9902"],
+        "target_outcome": "Yes",
+        "claimed_asset_id": "8801"
+      },
+      "expected": {
+        "status": "FAIL",
+        "resolved_asset_id": null,
+        "code": "CONFLICTING_ASSET_IDS"
+      }
+    },
+    {
+      "id": "id-006-outcomes-length-mismatch",
+      "description": "Mismatched lengths between outcomes and asset IDs fail closed.",
+      "input": {
+        "version": "v1",
+        "outcomes": ["Yes", "No"],
+        "clobTokenIds": ["1111"],
+        "positionIds": null,
+        "target_outcome": "Yes",
+        "claimed_asset_id": "1111"
+      },
+      "expected": {
+        "status": "FAIL",
+        "resolved_asset_id": null,
+        "code": "MALFORMED_OUTCOME_PAIRING"
+      }
+    },
+    {
+      "id": "id-007-unknown-protocol-version",
+      "description": "Unrecognized future protocol version returns UNKNOWN rather than guessing field semantics.",
+      "input": {
+        "version": "v3",
+        "outcomes": ["Up", "Down"],
+        "clobTokenIds": null,
+        "positionIds": ["7001", "7002"],
+        "target_outcome": "Up",
+        "claimed_asset_id": "7001"
+      },
+      "expected": {
+        "status": "UNKNOWN",
+        "resolved_asset_id": null,
+        "code": "UNSUPPORTED_PROTOCOL_VERSION"
+      }
+    },
+    {
+      "id": "id-008-keyset-missing-version-filter",
+      "description": "Querying Gamma /markets/keyset after 2026-12-01 without explicit version coverage warns that V2 markets may be omitted.",
+      "input": {
+        "endpoint": "/markets/keyset",
+        "query_params": {"limit": 100, "active": true},
+        "as_of": "2026-12-20T00:00:00Z"
+      },
+      "expected": {
+        "status": "WARN",
+        "resolved_asset_id": null,
+        "code": "KEYSET_IMPLICIT_V1_DEFAULT"
+      }
+    }
+  ]
+}
