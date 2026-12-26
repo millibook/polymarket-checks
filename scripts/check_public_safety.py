@@ -54,8 +54,8 @@ SECRET_AND_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
-# Matches 20-byte addresses (40 hex chars), excluding 32-byte condition_ids (64 hex chars).
-WALLET_ADDR_RE = re.compile(r"(?<![A-Fa-f0-9])0x[A-Fa-f0-9]{40}(?![A-Fa-f0-9])")
+# Matches 20-byte addresses (40 hex chars) with either 0x or 0X prefix, excluding 32-byte condition_ids.
+WALLET_ADDR_RE = re.compile(r"(?<![A-Fa-f0-9])0[xX][A-Fa-f0-9]{40}(?![A-Fa-f0-9])")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{4,}")
 
 # Truncated salted SHA-256 digests (`pmc-safety-v1:<lowercase-token>`) so zero restricted
@@ -127,6 +127,7 @@ def scan_text(text: str, rel: str = "<memory>") -> list[str]:
 
 
 def iter_repo_files(root: Path) -> list[Path]:
+    root_resolved = root.resolve()
     files: list[Path] = []
     for path in sorted(root.rglob("*")):
         rel_parts = path.relative_to(root).parts
@@ -134,7 +135,7 @@ def iter_repo_files(root: Path) -> list[Path]:
             continue
         if path.is_symlink():
             target = path.resolve()
-            if not str(target).startswith(str(root)):
+            if not target.is_relative_to(root_resolved):
                 raise RuntimeError(f"Symlink escapes repo root: {path.relative_to(root).as_posix()}")
             continue
         if path.is_file():

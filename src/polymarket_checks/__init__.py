@@ -15,7 +15,7 @@ from .identity import check_keyset_query, resolve_outcome_asset
 from .inputs import iter_book_events_for_orders, load_column_map, load_rows, load_rows_with_schema
 from .settlement import check_settlement, infer_grid_open_time_s, lookup_settlement_rule
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "__version__",

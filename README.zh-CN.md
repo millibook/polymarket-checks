@@ -28,7 +28,7 @@
 
 - **独立轻量，不改原策略**：仅依赖 Python 3.11+ 标准库，本地离线运行。不需要修改原有的回测或机器人代码，只检查跑完导出的结果。
 - **数据不全也能查**：有多少列就检查多少项。只有一张基础成交表（无订单簿），即可排查手续费、时间、资产方向和结算问题；额外提供毫秒级订单簿（自录 WebSocket 日志或 Parquet 文件均可）时，再进一步核验延迟与挂单深度。缺失字段的检查项会自动跳过并注明原因，不会报错中断。
-- **直接兼容现成数据**：支持 CSV、JSONL、Parquet 文件及 Pandas、Polars、PyArrow、DuckDB 数据表；自动识别 38 个标准字段的常见列名（如 `size`、`fee`、`timestamp`）、普通浮点数与秒/毫秒/微秒/纳秒时间戳，表头不一致时支持 4 行 TOML 配置文件映射，不依赖任何特定数据源。
+- **直接兼容现成数据**：支持 CSV、JSONL、Parquet 文件及 Pandas、Polars、PyArrow、DuckDB 数据表；自动识别 45 个标准字段的常见列名（如 `size`、`fee`、`timestamp`）、普通浮点数、带 UTF-8 BOM 的表格与秒/毫秒/微秒/纳秒时间戳，表头不一致时支持 4 行 TOML 配置文件映射，不依赖任何特定数据源。
 
 ## 快速上手
 
@@ -48,6 +48,7 @@ trades = [
         "period": "5m",
         "trade_time": "2026-08-14T00:03:00Z",
         "side": "BUY",
+        "trader_side": "TAKER",
         "shares": 20,
         "price": 0.25,
         "fee": 0.0375,
@@ -60,6 +61,7 @@ trades = [
         "period": "5m",
         "trade_time": "2026-12-18T11:03:44.525Z",
         "side": "BUY",
+        "trader_side": "TAKER",
         "shares": 200,
         "price": 0.53,
         "fee": 2.491,
@@ -211,21 +213,21 @@ uvx --from 'polymarket-checks[parquet]' polymarket-checks check examples/sample_
 Polymarket Backtest Verification Report · rows=2 · PASS=0 FAIL=0 WARN=0 UNKNOWN=1 SKIPPED=0
 Check coverage:
   input_validity  2/2  PASS   
-  fees            0/2  SKIPPED  (Add claimed_fee, shares, price, trade_time, asset, period)
-  identity        0/2  SKIPPED  (Add outcomes, target_outcome, clobTokenIds/positionIds)
+  fees            0/2  SKIPPED  (Add claimed_fee, shares, price, trade_time, asset, period, trader_side (or --default-role taker))
+  identity        0/2  SKIPPED  (Add outcomes, target_outcome, token_id, clobTokenIds/positionIds)
   clocks          0/2  SKIPPED  (Add decision_ts_ns and recv_ts_ns/available_ts_ns)
-  settlement      0/2  SKIPPED  (Add claimed_winner, price_to_beat, official_settlement_price)
+  settlement      0/2  SKIPPED  (Add claimed_winner, domain/category, period, price_to_beat, official_settlement_price)
   l2_execution    0/2  UNKNOWN  (Supply --book-events (.json, .jsonl, or canonical book_deltas.parquet))
 ------------------------------------------------------------------------------
 [UNKNOWN] MISSING_MILLISECOND_L2_BOOK: Execution feasibility at +205ms cannot be verified from trade rows or 1s snapshots alone; supply millisecond L2 events (--book-events).
 
-No trading assumptions were verified. Add claimed_fee/asset/period, decision_ts_ns/recv_ts_ns, or pass --map columns.toml (exit 2 prevents silent CI green).
+No trading assumptions were verified. Add claimed_fee/asset/period, trader_side (or --default-role taker), or pass --map columns.toml (exit 2 prevents silent CI green).
 ```
 
 - 退出码 `0`：无失败且至少完成 1 项交易规则核验。
 - 退出码 `1`：检出错误，或未满足 `--strict`、`--require fees,clocks` 要求。
 - 退出码 `2`：无失败，但没有任何交易规则完成核验。
-- 支持 `--map columns.toml` 映射自定义列名，`--json` 输出机器可读报告，`--latency-ms -1` 跳过订单簿检查。完整字段别名见 [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md)。
+- 支持 `--default-role taker`（行内缺 `trader_side`/`is_maker` 时显式指定角色）、`--map columns.toml` 映射自定义列名，`--json` 输出机器可读报告，`--latency-ms -1` 跳过订单簿检查。完整字段别名见 [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md)。
 
 ## 模块清单、Agent 规则包与测试向量
 

@@ -20,7 +20,7 @@ Many 1-second snapshot tables store `ts_s = floor(exchange_ts_ms / 1000)` and se
 ## 2. Order-Book Replay Integrity Rules
 
 1. **Per-Token Sequence Tracking**: Track `(epoch, seq)` per `asset_id` (`token_id`). In binary markets, mirrored updates across `Up` and `Down` tokens can share sequence numbers, and publisher restarts rotate `epoch` UUIDs (never lexicographically sort UUID epochs).
-2. **Fail-Closed on Sequence Gaps**: If `next_seq != prev_seq + 1` or `gap_reset=true`, invalidate the book and return `UNKNOWN` until the next `SNAPSHOT` carrying non-empty bid/ask price arrays (note that recovery snapshots after a reset do not always carry `is_checkpoint=true`). Never match simulated orders against a gapped book.
+2. **Fail-Closed on Sequence Gaps & Missing Sides**: If `next_seq != prev_seq + 1` or `gap_reset=true`, invalidate/hold the book and return `UNKNOWN` until a valid `SNAPSHOT` re-anchors continuity (drain buffered deltas `> snapshot.seq`; omit `is_checkpoint` reliance since recovery snapshots do not always set it). Distinguish omitted snapshot sides (`None` -> `UNKNOWN / INCOMPLETE_SNAPSHOT_SIDES`) from explicit empty arrays (`[]` -> zero resting depth). Never match simulated orders against a gapped book.
 3. **Counterfactual Self-Depletion**: If a strategy fires multiple orders against the same price level before fresh resting liquidity arrives, subtract prior simulated fills from available depth so the same resting shares are never filled twice.
 4. **Denominator Discipline**: When comparing latency scenarios (`0ms`, `100ms`, `250ms`, `1000ms`), report:
    - `raw_signals` (all triggered intents),

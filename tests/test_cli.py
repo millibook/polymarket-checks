@@ -79,6 +79,7 @@ class CliIntegrationTest(unittest.TestCase):
                     "period": "5m",
                     "token_id": "tok_yes",
                     "side": "BUY",
+                    "trader_side": "TAKER",
                     "shares": "100",
                     "price": "0.50",
                     "claimed_fee": "1.25000",
@@ -141,9 +142,9 @@ class CliIntegrationTest(unittest.TestCase):
 
     def test_external_third_party_csv_with_custom_toml_map(self) -> None:
         external_csv = (
-            "ext_tx,exec_iso,mkt_group,ticker,window_str,order_dir,contracts,fill_px,commission_usd\n"
-            "bot_001,2026-07-05T18:00:00Z,sports,NBA,match,BUY,200,0.40,1.44000\n"
-            "bot_002,2026-07-12T18:00:00Z,sports,NBA,match,BUY,200,0.40,1.44000\n"
+            "ext_tx,exec_iso,mkt_group,ticker,window_str,order_dir,commission_usd,contracts,fill_px,role\n"
+            "bot_001,2026-07-05T18:00:00Z,sports,NBA,match,BUY,1.44000,200,0.40,TAKER\n"
+            "bot_002,2026-07-12T18:00:00Z,sports,NBA,match,BUY,1.44000,200,0.40,TAKER\n"
         )
         mapping_toml = (
             "[columns]\n"
@@ -156,6 +157,7 @@ class CliIntegrationTest(unittest.TestCase):
             'shares = "contracts"\n'
             'price = "fill_px"\n'
             'claimed_fee = "commission_usd"\n'
+            'trader_side = "role"\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -196,6 +198,7 @@ class CliIntegrationTest(unittest.TestCase):
                     "period": "5m",
                     "token_id": "tok_yes",
                     "side": "BUY",
+                    "trader_side": "TAKER",
                     "shares": 100.0,
                     "price": 0.5,
                     "claimed_fee": 1.25,
@@ -238,7 +241,7 @@ class CliIntegrationTest(unittest.TestCase):
         base = {
             "trade_id": "a", "price": "0.50", "shares": "100", "asset": "BTC", "period": "5m",
             "trade_time": "2026-08-14T00:00:00Z", "token_id": "T", "market_id": "M",
-            "side": "BUY", "decision_ts_ns": str(t0), "recv_ts_ns": str(t0),
+            "side": "BUY", "trader_side": "TAKER", "decision_ts_ns": str(t0), "recv_ts_ns": str(t0),
         }
 
         def run_case(rows, books, require="l2_execution", latency=0):

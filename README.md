@@ -28,7 +28,7 @@ Pass exported backtest trades into the tool to check offline for the five most c
 
 - **Standalone, no strategy changes**: Built on the Python 3.11+ standard library and runs offline. Existing backtest or bot code stays untouched; only the exported trade records are checked.
 - **Works with partial data**: Checks run strictly on whichever columns are present. A plain trade table (with no order-book file) covers fees, clocks, asset mapping, and settlement labels. Adding millisecond L2 books (self-recorded WebSocket logs or Parquet files) unlocks arrival-depth and self-depletion replay. Missing fields are skipped with clear reasons instead of crashing.
-- **Compatible with existing exports**: Reads CSV, JSONL, Parquet, Pandas, Polars, PyArrow, and DuckDB directly. Automatically maps common column aliases across 38 canonical fields (such as `size`, `fee`, and `timestamp`), ordinary floats, and `s`/`ms`/`us`/`ns` epoch timestamps, with an optional 4-line TOML `--map` file for custom headers. Independent of any specific data vendor.
+- **Compatible with existing exports**: Reads CSV, JSONL, Parquet, Pandas, Polars, PyArrow, and DuckDB directly. Automatically maps common column aliases across 45 canonical fields (such as `size`, `fee`, and `timestamp`), ordinary floats, UTF-8 BOM files, and `s`/`ms`/`us`/`ns` epoch timestamps, with an optional 4-line TOML `--map` file for custom headers. Independent of any specific data vendor.
 
 ## Quickstart
 
@@ -48,6 +48,7 @@ trades = [
         "period": "5m",
         "trade_time": "2026-08-14T00:03:00Z",
         "side": "BUY",
+        "trader_side": "TAKER",
         "shares": 20,
         "price": 0.25,
         "fee": 0.0375,
@@ -60,6 +61,7 @@ trades = [
         "period": "5m",
         "trade_time": "2026-12-18T11:03:44.525Z",
         "side": "BUY",
+        "trader_side": "TAKER",
         "shares": 200,
         "price": 0.53,
         "fee": 2.491,
@@ -211,21 +213,21 @@ On a two-row minimal CSV lacking fee, identity, clock, and settlement columns, t
 Polymarket Backtest Verification Report · rows=2 · PASS=0 FAIL=0 WARN=0 UNKNOWN=1 SKIPPED=0
 Check coverage:
   input_validity  2/2  PASS   
-  fees            0/2  SKIPPED  (Add claimed_fee, shares, price, trade_time, asset, period)
-  identity        0/2  SKIPPED  (Add outcomes, target_outcome, clobTokenIds/positionIds)
+  fees            0/2  SKIPPED  (Add claimed_fee, shares, price, trade_time, asset, period, trader_side (or --default-role taker))
+  identity        0/2  SKIPPED  (Add outcomes, target_outcome, token_id, clobTokenIds/positionIds)
   clocks          0/2  SKIPPED  (Add decision_ts_ns and recv_ts_ns/available_ts_ns)
-  settlement      0/2  SKIPPED  (Add claimed_winner, price_to_beat, official_settlement_price)
+  settlement      0/2  SKIPPED  (Add claimed_winner, domain/category, period, price_to_beat, official_settlement_price)
   l2_execution    0/2  UNKNOWN  (Supply --book-events (.json, .jsonl, or canonical book_deltas.parquet))
 ------------------------------------------------------------------------------
 [UNKNOWN] MISSING_MILLISECOND_L2_BOOK: Execution feasibility at +205ms cannot be verified from trade rows or 1s snapshots alone; supply millisecond L2 events (--book-events).
 
-No trading assumptions were verified. Add claimed_fee/asset/period, decision_ts_ns/recv_ts_ns, or pass --map columns.toml (exit 2 prevents silent CI green).
+No trading assumptions were verified. Add claimed_fee/asset/period, trader_side (or --default-role taker), or pass --map columns.toml (exit 2 prevents silent CI green).
 ```
 
 - Exit `0`: zero failures and at least one verified trading check.
 - Exit `1`: failure detected, or `--strict` / `--require fees,clocks` not met.
 - Exit `2`: zero failures, but zero trading checks verified.
-- Flags: `--map columns.toml` for custom column headers, `--json` for structured output, `--latency-ms -1` to skip L2 execution checks. Full alias list in [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md).
+- Flags: `--default-role taker` (when rows omit `trader_side`/`is_maker`), `--map columns.toml` for custom column headers, `--json` for structured output, `--latency-ms -1` to skip L2 execution checks. Full alias list in [docs/inputs.md](https://github.com/millibook/polymarket-checks/blob/main/docs/inputs.md).
 
 ## Modules, Agent Skill, and Test Vectors
 

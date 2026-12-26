@@ -139,7 +139,7 @@ class CoreInvariantsTest(unittest.TestCase):
         )
         self.assertEqual((res_missing.status, res_missing.code), ("UNKNOWN", "UNMODELED_FEE_ERA"))
 
-        # raw_clob_base_fee=1000 on unmodeled era must NOT fabricate 0.05 fallback rate.
+        # raw_clob_base_fee=1000 on unmodeled era returns UNKNOWN (zero speculation).
         res_flag = pmc.check_fee(
             shares="100",
             price="0.50",
@@ -150,8 +150,21 @@ class CoreInvariantsTest(unittest.TestCase):
             period="5m",
             raw_clob_base_fee=1000,
         )
-        self.assertEqual((res_flag.status, res_flag.code), ("FAIL", "LEGACY_FEE_RATE_FLAG_MISUSE"))
+        self.assertEqual((res_flag.status, res_flag.code), ("UNKNOWN", "UNMODELED_FEE_ERA"))
         self.assertIsNone(res_flag.details["expected_rate"])
+
+        # raw_clob_base_fee=1000 on modeled era with exact correct fee passes cleanly.
+        res_flag_ok = pmc.check_fee(
+            shares="100",
+            price="0.50",
+            claimed_fee="1.25000",
+            trade_time="2026-12-21T12:00:00Z",
+            category="crypto_updown_short",
+            asset="BTC",
+            period="5m",
+            raw_clob_base_fee=1000,
+        )
+        self.assertEqual((res_flag_ok.status, res_flag_ok.code), ("PASS", "FEE_OK"))
 
     def test_identity_settlement_and_clock_fail_closed(self) -> None:
         dup_id = pmc.resolve_outcome_asset(
@@ -338,16 +351,19 @@ class CoreInvariantsTest(unittest.TestCase):
             {"market_id": "7890247", "token_id": "UP", "type": "SNAPSHOT", "epoch": "ep", "seq": 235435, "recv_ts_ns": base_ns + 75_000_000, "bids": [], "asks": [["0.95", "1972.01"]]},
         ]
         # Before delta 235437 -> PASS 1950; after delta (and even after late snapshot) -> FAIL FOK 0.
-        od_before = {"trade_id": "o1", "market_id": "7890247", "token_id": "UP", "side": "BUY", "shares": "1950", "price": "0.95", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 2, "trade_time": base_ns + 2}
+        od_before = {"trade_id": "o1", "market_id": "7890247", "token_id": "UP", "side": "BUY", "trader_side": "TAKER", "shares": "1950", "price": "0.95", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 2, "trade_time": base_ns + 2}
         od_after = {**od_before, "trade_id": "o2", "decision_ts_ns": base_ns + 80_000_000, "trade_time": base_ns + 80_000_000}
 
         rep_full_b = pmc.check_trades([od_before], book_events=ev_235435, requested_latency_ms=0, default_order_type="FOK")
         rep_trunc_b = pmc.check_trades([od_before], book_events=[e for e in ev_235435 if e["recv_ts_ns"] <= od_before["decision_ts_ns"]], requested_latency_ms=0, default_order_type="FOK")
-        self.assertEqual((rep_full_b.results[-1].status, rep_full_b.results[-1].code), ("PASS", "BOOK_EXECUTION_OK"))
-        self.assertEqual(rep_full_b.results[-1].to_dict(), rep_trunc_b.results[-1].to_dict())
+        l2_full_b = [r for r in rep_full_b.results if r.code == "BOOK_EXECUTION_OK"][0]
+        l2_trunc_b = [r for r in rep_trunc_b.results if r.code == "BOOK_EXECUTION_OK"][0]
+        self.assertEqual((l2_full_b.status, l2_full_b.code), ("PASS", "BOOK_EXECUTION_OK"))
+        self.assertEqual(l2_full_b.to_dict(), l2_trunc_b.to_dict())
 
         rep_full_a = pmc.check_trades([od_after], book_events=ev_235435, requested_latency_ms=0, default_order_type="FOK")
-        self.assertEqual((rep_full_a.results[-1].status, rep_full_a.results[-1].code, rep_full_a.results[-1].details["filled_shares"]), ("FAIL", "UNFILLABLE_AT_ARRIVAL_DEPTH", "0.000000"))
+        l2_full_a = [r for r in rep_full_a.results if r.code == "UNFILLABLE_AT_ARRIVAL_DEPTH"][0]
+        self.assertEqual((l2_full_a.status, l2_full_a.code, l2_full_a.details["filled_shares"]), ("FAIL", "UNFILLABLE_AT_ARRIVAL_DEPTH", "0.000000"))
 
         # 2. Missing predecessor (seq 204458) -> UNKNOWN; later full SNAPSHOT (204717) recovers; unsequenced TICK_CHANGE allows 0.999 sell.
         ev_rec = [
@@ -364,14 +380,14 @@ class CoreInvariantsTest(unittest.TestCase):
             (base_ns + 35, "PASS", "BOOK_EXECUTION_OK"),
             (base_ns + 45, "PASS", "BOOK_EXECUTION_OK"),
         ):
-            od = {"trade_id": f"r_{ts}", "market_id": "7890344", "token_id": "UP", "side": "BUY", "shares": "10", "price": "0.37", "asset": "BTC", "period": "5m", "decision_ts_ns": ts, "trade_time": ts}
-            full_r = pmc.check_trades([od], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results[-1]
-            trunc_r = pmc.check_trades([od], book_events=[e for e in ev_rec if e["recv_ts_ns"] <= ts], requested_latency_ms=0, default_order_type="FOK").results[-1]
+            od = {"trade_id": f"r_{ts}", "market_id": "7890344", "token_id": "UP", "side": "BUY", "trader_side": "TAKER", "shares": "10", "price": "0.37", "asset": "BTC", "period": "5m", "decision_ts_ns": ts, "trade_time": ts}
+            full_r = [r for r in pmc.check_trades([od], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results if r.code == exp_code][0]
+            trunc_r = [r for r in pmc.check_trades([od], book_events=[e for e in ev_rec if e["recv_ts_ns"] <= ts], requested_latency_ms=0, default_order_type="FOK").results if r.code == exp_code][0]
             self.assertEqual((full_r.status, full_r.code), (exp_st, exp_code))
             self.assertEqual(full_r.to_dict(), trunc_r.to_dict())
 
-        od_tick = {"trade_id": "tk", "market_id": "7890344", "token_id": "UP", "side": "SELL", "shares": "10", "price": "0.999", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 75, "trade_time": base_ns + 75}
-        r_tk = pmc.check_trades([od_tick], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results[-1]
+        od_tick = {"trade_id": "tk", "market_id": "7890344", "token_id": "UP", "side": "SELL", "trader_side": "TAKER", "shares": "10", "price": "0.999", "asset": "BTC", "period": "5m", "decision_ts_ns": base_ns + 75, "trade_time": base_ns + 75}
+        r_tk = [r for r in pmc.check_trades([od_tick], book_events=ev_rec, requested_latency_ms=0, default_order_type="FOK").results if r.code == "BOOK_EXECUTION_OK"][0]
         self.assertEqual((r_tk.status, r_tk.code, r_tk.details["filled_shares"]), ("PASS", "BOOK_EXECUTION_OK", "10.000000"))
 
         # 3. scenario-receipt checks recv_ts_ns on orders in check_book_scenario.

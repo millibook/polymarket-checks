@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._resources import load_polymarket_ledger, parse_decimal, parse_utc_timestamp_s
+from ._resources import _thaw_copy, load_polymarket_ledger, parse_decimal, parse_utc_timestamp_s
 from ._types import CheckResult
 
 _GRID_SECONDS: dict[str, int] = {
@@ -53,7 +53,7 @@ def lookup_settlement_rule(
     if len(matches) > 1:
         ids = [str(m.get("id")) for m in matches]
         raise RuntimeError(f"Ambiguous overlapping settlement rules for ({domain}, {period}) at {open_time}: {ids}")
-    return matches[0] if matches else None
+    return _thaw_copy(matches[0]) if matches else None
 
 
 def _resolve_winner(settlement_px: str, strike_px: str, tie_rule: str = "gte_up") -> str:

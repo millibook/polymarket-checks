@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "polymarket-checks"
-version = "0.1.2"
+version = "0.1.3"
 description = "Offline correctness checks and cross-language test vectors for Polymarket backtests: historical fees, V1/V2 identity, TWAP settlement, clock causality, and chronological L2 depth replay."
 readme = "README.md"
 license = "MIT"

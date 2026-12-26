@@ -32,12 +32,12 @@ jobs:
           PYTHONPATH: src
         run: python -m polymarket_checks selftest
 
-      - name: Unit & invariant test suite
+      - name: Unit & invariant test suite (zero-dep stdlib)
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
 
-      - name: Build zero-dependency wheel and verify isolated install
+      - name: Build zero-dependency wheel and verify isolated install + exact exit codes
         run: |
           python -m pip install --upgrade pip build
           python -m build --wheel --outdir dist
@@ -45,4 +45,15 @@ jobs:
           /tmp/pmc-isolated-venv/bin/pip install --no-index --find-links dist polymarket-checks
           /tmp/pmc-isolated-venv/bin/polymarket-checks selftest
           /tmp/pmc-isolated-venv/bin/polymarket-checks demo
-          /tmp/pmc-isolated-venv/bin/polymarket-checks check examples/sample_trades.csv || test $? -eq 1
+          rc=0
+          /tmp/pmc-isolated-venv/bin/polymarket-checks check examples/sample_trades.csv || rc=$?
+          test "$rc" -eq 1
+          printf 'timestamp,token_id,side,shares,price,pnl\n2026-12-18T10:00:00Z,tok_a,BUY,100,0.50,2.5\n' > /tmp/slim.csv
+          rc_slim=0
+          /tmp/pmc-isolated-venv/bin/polymarket-checks check /tmp/slim.csv || rc_slim=$?
+          test "$rc_slim" -eq 2
+
+      - name: Verify optional DuckDB Parquet extra in isolated venv
+        run: |
+          /tmp/pmc-isolated-venv/bin/pip install "$(ls dist/polymarket_checks-*.whl)[parquet]"
+          /tmp/pmc-isolated-venv/bin/python -m unittest discover -s tests -v

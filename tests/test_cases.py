@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import polymarket_checks as pmc
-from polymarket_checks import checks as checks_mod
+from polymarket_checks import _selftest as selftest_mod
 
 
 class BundledCaseVectorsTest(unittest.TestCase):
@@ -31,7 +31,7 @@ class BundledCaseVectorsTest(unittest.TestCase):
 
     def test_vector_runner_catches_tampered_expected_fields(self) -> None:
         """Meta-test proving mutating expected_rate or expected_formula breaks run_builtin_cases()."""
-        orig_loader = checks_mod.load_case_suite
+        orig_loader = selftest_mod.load_case_suite
 
         def mutate_rate(name: str):
             data = orig_loader(name)
@@ -48,7 +48,7 @@ class BundledCaseVectorsTest(unittest.TestCase):
                 }
             return data
 
-        with patch.object(checks_mod, "load_case_suite", side_effect=mutate_rate):
+        with patch.object(selftest_mod, "load_case_suite", side_effect=mutate_rate):
             rep = pmc.run_builtin_cases()
             self.assertTrue(rep.has_failures)
             self.assertEqual(rep.counts["FAIL"], 1)
@@ -70,7 +70,7 @@ class BundledCaseVectorsTest(unittest.TestCase):
                 }
             return data
 
-        with patch.object(checks_mod, "load_case_suite", side_effect=mutate_formula):
+        with patch.object(selftest_mod, "load_case_suite", side_effect=mutate_formula):
             rep = pmc.run_builtin_cases()
             self.assertTrue(rep.has_failures)
             self.assertEqual(rep.counts["FAIL"], 1)
@@ -87,7 +87,7 @@ class BundledCaseVectorsTest(unittest.TestCase):
                 }
             return data
 
-        with patch.object(checks_mod, "load_case_suite", side_effect=mutate_null_code):
+        with patch.object(selftest_mod, "load_case_suite", side_effect=mutate_null_code):
             rep = pmc.run_builtin_cases()
             self.assertTrue(rep.has_failures)
             self.assertEqual(rep.counts["FAIL"], 1)
@@ -104,7 +104,7 @@ class BundledCaseVectorsTest(unittest.TestCase):
                 }
             return data
 
-        with patch.object(checks_mod, "load_case_suite", side_effect=inject_unknown_key):
+        with patch.object(selftest_mod, "load_case_suite", side_effect=inject_unknown_key):
             rep = pmc.run_builtin_cases()
             self.assertTrue(rep.has_failures)
             self.assertEqual(rep.counts["FAIL"], 1)
